@@ -357,7 +357,7 @@ type GCPIAMAuth struct {
 	// ImpersonateServiceAccount is the service account the Gateway impersonates before fetching the
 	// Cloud SQL token.
 	ImpersonateServiceAccount string `json:"impersonate_service_account"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
-	// ProjectID is the project name of the Cloud SQL instance.
+	// ProjectID is the project ID of the Cloud SQL instance.
 	ProjectID string `json:"project_id,omitempty"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
 	// InstanceID is the name of the Cloud SQL instance.
 	InstanceID string `json:"instance_id"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
