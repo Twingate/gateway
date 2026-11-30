@@ -31,9 +31,16 @@ const (
 	rdsMasterPassword = "master-secret"
 )
 
-// SetupFlociServer starts floci, an AWS emulator, with IAM enforcement on. It returns its container
-// ID and the host port that serves its AWS API.
-func SetupFlociServer(t *testing.T) (string, int) {
+// Floci is a running floci container, an AWS emulator.
+type Floci struct {
+	containerID string
+
+	// APIPort is the host port that serves the AWS API.
+	APIPort int
+}
+
+// SetupFlociServer starts floci with IAM enforcement on.
+func SetupFlociServer(t *testing.T) *Floci {
 	t.Helper()
 
 	ensureDockerImage(t, flociImage)
@@ -93,17 +100,17 @@ func SetupFlociServer(t *testing.T) (string, int) {
 	})
 	require.NoError(t, err, "failed to start floci")
 
-	return containerID, hostPort
+	return &Floci{containerID: containerID, APIPort: hostPort}
 }
 
-// SetupFlociRDS creates an RDS PostgreSQL instance that has IAM database authentication on in the
-// floci container. PostgreSQLUsername logs in to PostgreSQLDatabase with an IAM auth token. It
-// returns the CA certificate file that verifies the instance and the instance's port.
-func SetupFlociRDS(t *testing.T, containerID string) (string, int) {
+// SetupRDS creates an RDS PostgreSQL instance that has IAM database authentication on.
+// PostgreSQLUsername logs in to PostgreSQLDatabase with an IAM auth token. It returns the CA
+// certificate file that verifies the instance and the instance's port.
+func (f *Floci) SetupRDS(t *testing.T) (string, int) {
 	t.Helper()
 
 	// #nosec G204 -- output is a container ID returned by docker
-	output, err := RunCommand(exec.Command("docker", "exec", containerID,
+	output, err := RunCommand(exec.Command("docker", "exec", f.containerID,
 		"aws", "rds", "create-db-instance",
 		"--region", RDSRegion,
 		"--db-instance-identifier", rdsInstanceID,
@@ -121,7 +128,7 @@ func SetupFlociRDS(t *testing.T, containerID string) (string, int) {
 	t.Cleanup(func() {
 		// Removing floci does not remove the database container and volume it created.
 		// #nosec G204 -- output is a container ID returned by docker
-		_, err = RunCommand(exec.Command("docker", "exec", containerID,
+		_, err = RunCommand(exec.Command("docker", "exec", f.containerID,
 			"aws", "rds", "delete-db-instance",
 			"--region", RDSRegion,
 			"--db-instance-identifier", rdsInstanceID,
@@ -147,19 +154,19 @@ func SetupFlociRDS(t *testing.T, containerID string) (string, int) {
 	certificateFile := filepath.Join(t.TempDir(), "floci-root-ca.crt")
 
 	// #nosec G204 -- output is a container ID returned by docker
-	_, err = RunCommand(exec.Command("docker", "cp", containerID+":/app/data/tls/floci-root-ca.crt", certificateFile))
+	_, err = RunCommand(exec.Command("docker", "cp", f.containerID+":/app/data/tls/floci-root-ca.crt", certificateFile))
 	require.NoError(t, err, "failed to copy floci CA certificate from docker container")
 
 	return certificateFile, serverPort
 }
 
-// SetupFlociAssumeRole creates an IAM role that can log in to the RDS instance and an IAM user that
-// can assume that role in the floci container. It returns the role's ARN and the user's access key.
-func SetupFlociAssumeRole(t *testing.T, containerID string) (roleARN, accessKeyID, secretAccessKey string) {
+// SetupAssumeRole creates an IAM role that can log in to the RDS instance and an IAM user that can
+// assume that role. It returns the role's ARN and the user's access key.
+func (f *Floci) SetupAssumeRole(t *testing.T) (roleARN, accessKeyID, secretAccessKey string) {
 	t.Helper()
 
 	// #nosec G204 -- output is a container ID returned by docker
-	output, err := RunCommand(exec.Command("docker", "exec", containerID,
+	output, err := RunCommand(exec.Command("docker", "exec", f.containerID,
 		"aws", "iam", "create-user",
 		"--user-name", flociIAMUserName,
 		"--query", "User.Arn",
@@ -170,7 +177,7 @@ func SetupFlociAssumeRole(t *testing.T, containerID string) (roleARN, accessKeyI
 	userARN := strings.TrimSpace(string(output))
 
 	// #nosec G204 -- inputs are from trusted operator configuration
-	output, err = RunCommand(exec.Command("docker", "exec", containerID,
+	output, err = RunCommand(exec.Command("docker", "exec", f.containerID,
 		"aws", "iam", "create-role",
 		"--role-name", flociIAMRoleName,
 		"--assume-role-policy-document", fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":%q},"Action":"sts:AssumeRole"}]}`, userARN),
@@ -182,7 +189,7 @@ func SetupFlociAssumeRole(t *testing.T, containerID string) (roleARN, accessKeyI
 	roleARN = strings.TrimSpace(string(output))
 
 	// #nosec G204 -- output is a container ID returned by docker
-	_, err = RunCommand(exec.Command("docker", "exec", containerID,
+	_, err = RunCommand(exec.Command("docker", "exec", f.containerID,
 		"aws", "iam", "put-role-policy",
 		"--role-name", flociIAMRoleName,
 		"--policy-name", "rds-connect",
@@ -191,7 +198,7 @@ func SetupFlociAssumeRole(t *testing.T, containerID string) (roleARN, accessKeyI
 	require.NoError(t, err, "failed to allow the IAM role to log in to RDS")
 
 	// #nosec G204 -- inputs are from trusted operator configuration
-	_, err = RunCommand(exec.Command("docker", "exec", containerID,
+	_, err = RunCommand(exec.Command("docker", "exec", f.containerID,
 		"aws", "iam", "put-user-policy",
 		"--user-name", flociIAMUserName,
 		"--policy-name", "assume-role",
@@ -200,7 +207,7 @@ func SetupFlociAssumeRole(t *testing.T, containerID string) (roleARN, accessKeyI
 	require.NoError(t, err, "failed to allow the IAM user to assume the IAM role")
 
 	// #nosec G204 -- output is a container ID returned by docker
-	output, err = RunCommand(exec.Command("docker", "exec", containerID,
+	output, err = RunCommand(exec.Command("docker", "exec", f.containerID,
 		"aws", "iam", "create-access-key",
 		"--user-name", flociIAMUserName,
 		"--query", "AccessKey.[AccessKeyId,SecretAccessKey]",

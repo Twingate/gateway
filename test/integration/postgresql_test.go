@@ -254,11 +254,11 @@ func TestPostgreSQL(t *testing.T) {
 func TestPostgreSQL_AWSIAM(t *testing.T) {
 	const gatewayPort = 8455
 
-	flociContainerID, flociPort := testutil.SetupFlociServer(t)
+	floci := testutil.SetupFlociServer(t)
 
-	certificateFile, serverPort := testutil.SetupFlociRDS(t, flociContainerID)
+	certificateFile, serverPort := floci.SetupRDS(t)
 
-	roleARN, accessKeyID, secretAccessKey := testutil.SetupFlociAssumeRole(t, flociContainerID)
+	roleARN, accessKeyID, secretAccessKey := floci.SetupAssumeRole(t)
 
 	emptyFile := filepath.Join(t.TempDir(), "empty")
 	require.NoError(t, os.WriteFile(emptyFile, nil, 0o600))
@@ -271,7 +271,7 @@ func TestPostgreSQL_AWSIAM(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", accessKeyID)
 	t.Setenv("AWS_SECRET_ACCESS_KEY", secretAccessKey)
 	t.Setenv("AWS_SESSION_TOKEN", "")
-	t.Setenv("AWS_ENDPOINT_URL_STS", fmt.Sprintf("http://127.0.0.1:%d", flociPort))
+	t.Setenv("AWS_ENDPOINT_URL_STS", fmt.Sprintf("http://127.0.0.1:%d", floci.APIPort))
 
 	controller := fake.NewController(network, 8080)
 
