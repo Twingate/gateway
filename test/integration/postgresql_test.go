@@ -256,9 +256,9 @@ func TestPostgreSQL_AWSIAM(t *testing.T) {
 
 	floci := testutil.SetupFlociServer(t)
 
-	certificateFile, serverPort := floci.SetupRDS(t)
+	certificateFile, serverPort, resourceID := floci.SetupRDS(t)
 
-	roleARN, accessKeyID, secretAccessKey := floci.SetupAssumeRole(t)
+	roleARN, accessKeyID, secretAccessKey := floci.SetupAssumeRole(t, resourceID)
 
 	emptyFile := filepath.Join(t.TempDir(), "empty")
 	require.NoError(t, os.WriteFile(emptyFile, nil, 0o600))

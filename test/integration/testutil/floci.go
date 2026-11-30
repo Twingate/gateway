@@ -105,8 +105,9 @@ func SetupFlociServer(t *testing.T) *Floci {
 
 // SetupRDS creates an RDS PostgreSQL instance that has IAM database authentication on.
 // PostgreSQLUsername logs in to PostgreSQLDatabase with an IAM auth token. It returns the CA
-// certificate file that verifies the instance and the instance's port.
-func (f *Floci) SetupRDS(t *testing.T) (string, int) {
+// certificate file that verifies the instance, the instance's port and its resource ID, the ID that
+// AWS assigns to the instance and that IAM policies name it by.
+func (f *Floci) SetupRDS(t *testing.T) (certificateFile string, serverPort int, resourceID string) {
 	t.Helper()
 
 	// #nosec G204 -- output is a container ID returned by docker
@@ -120,7 +121,7 @@ func (f *Floci) SetupRDS(t *testing.T) (string, int) {
 		"--master-user-password", rdsMasterPassword,
 		"--db-name", PostgreSQLDatabase,
 		"--enable-iam-database-authentication",
-		"--query", "DBInstance.Endpoint.Port",
+		"--query", "DBInstance.[Endpoint.Port,DbiResourceId]",
 		"--output", "text",
 	))
 	require.NoError(t, err, "failed to create RDS instance")
@@ -137,8 +138,13 @@ func (f *Floci) SetupRDS(t *testing.T) (string, int) {
 		require.NoError(t, err, "failed to delete RDS instance")
 	})
 
-	serverPort, err := strconv.Atoi(strings.TrimSpace(string(output)))
+	instance := strings.Fields(string(output))
+	require.Len(t, instance, 2, "failed to parse RDS instance port and resource ID")
+
+	serverPort, err = strconv.Atoi(instance[0])
 	require.NoError(t, err, "failed to parse RDS instance port")
+
+	resourceID = instance[1]
 
 	t.Logf("RDS instance is running at 127.0.0.1:%d", serverPort)
 
@@ -151,18 +157,19 @@ func (f *Floci) SetupRDS(t *testing.T) (string, int) {
 	require.NoError(t, err, "failed to create the IAM database role")
 	require.NoError(t, conn.Close(t.Context()))
 
-	certificateFile := filepath.Join(t.TempDir(), "floci-root-ca.crt")
+	certificateFile = filepath.Join(t.TempDir(), "floci-root-ca.crt")
 
 	// #nosec G204 -- output is a container ID returned by docker
 	_, err = RunCommand(exec.Command("docker", "cp", f.containerID+":/app/data/tls/floci-root-ca.crt", certificateFile))
 	require.NoError(t, err, "failed to copy floci CA certificate from docker container")
 
-	return certificateFile, serverPort
+	return certificateFile, serverPort, resourceID
 }
 
-// SetupAssumeRole creates an IAM role that can log in to the RDS instance and an IAM user that can
-// assume that role. It returns the role's ARN and the user's access key.
-func (f *Floci) SetupAssumeRole(t *testing.T) (roleARN, accessKeyID, secretAccessKey string) {
+// SetupAssumeRole creates an IAM role that can log in as PostgreSQLUsername only to the RDS instance
+// that resourceID identifies, and an IAM user that can assume that role. It returns the role's ARN
+// and the user's access key.
+func (f *Floci) SetupAssumeRole(t *testing.T, resourceID string) (roleARN, accessKeyID, secretAccessKey string) {
 	t.Helper()
 
 	// #nosec G204 -- output is a container ID returned by docker
@@ -188,12 +195,12 @@ func (f *Floci) SetupAssumeRole(t *testing.T) (roleARN, accessKeyID, secretAcces
 
 	roleARN = strings.TrimSpace(string(output))
 
-	// #nosec G204 -- output is a container ID returned by docker
+	// #nosec G204 -- inputs are from trusted operator configuration
 	_, err = RunCommand(exec.Command("docker", "exec", f.containerID,
 		"aws", "iam", "put-role-policy",
 		"--role-name", flociIAMRoleName,
 		"--policy-name", "rds-connect",
-		"--policy-document", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"rds-db:connect","Resource":"*"}]}`,
+		"--policy-document", fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"rds-db:connect","Resource":"arn:aws:rds-db:%s:*:dbuser:%s/%s"}]}`, RDSRegion, resourceID, PostgreSQLUsername),
 	))
 	require.NoError(t, err, "failed to allow the IAM role to log in to RDS")
 
