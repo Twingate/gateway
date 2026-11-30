@@ -357,6 +357,10 @@ type GCPIAMAuth struct {
 	// ImpersonateServiceAccount is the service account the Gateway impersonates before fetching the
 	// Cloud SQL token.
 	ImpersonateServiceAccount string `json:"impersonate_service_account"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	// ProjectID is the project name of the Cloud SQL instance.
+	ProjectID string `json:"project_id,omitempty"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	// InstanceID is the name of the Cloud SQL instance.
+	InstanceID string `json:"instance_id"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
 }
 
 func (a Auth) MarshalJSON() ([]byte, error) {
@@ -420,6 +424,10 @@ func (a Auth) Validate(upstreamTLSMode TLSClientMode) error {
 
 		if name, ok := strings.CutSuffix(a.GCPIAM.ImpersonateServiceAccount, serviceAccountSuffix); !ok || name == "" {
 			return fmt.Errorf("%w: %w %q", jwt.ErrTokenInvalidClaims, errInvalidServiceAccount, a.GCPIAM.ImpersonateServiceAccount)
+		}
+
+		if a.GCPIAM.InstanceID == "" {
+			return fmt.Errorf("%w \"instance_id\"", jwt.ErrTokenRequiredClaimMissing)
 		}
 
 		return validateIAMUpstreamTLSMode(upstreamTLSMode)
