@@ -1,6 +1,7 @@
 // Copyright (c) Twingate Inc.
 // SPDX-License-Identifier: MPL-2.0
 
+//nolint:tagliatelle // GAT wire format from the controller uses snake_case
 package token
 
 import (
@@ -205,7 +206,7 @@ type Resource struct {
 	Type            ResourceType    `json:"type"`
 	Address         string          `json:"address"`
 	Aliases         []string        `json:"aliases,omitempty"`
-	GatewayMetadata GatewayMetadata `json:"gateway_metadata"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	GatewayMetadata GatewayMetadata `json:"gateway_metadata"`
 }
 
 // ResolveUpstreamHost returns the host the Gateway forwards to for a request to host, and false
@@ -259,7 +260,7 @@ func matchResourceAliases(aliases []string, host string) bool {
 type GatewayMetadata struct {
 	Downstream            Downstream        `json:"downstream"`
 	Upstream              Upstream          `json:"upstream"`
-	RequestHeaderRewrites map[string]string `json:"request_header_rewrites,omitempty"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	RequestHeaderRewrites map[string]string `json:"request_header_rewrites,omitempty"`
 	Auths                 []Auth            `json:"auths,omitempty"`
 }
 
@@ -268,7 +269,7 @@ type Downstream struct {
 	// Port is the port that the protocol client connects to.
 	Port int `json:"port"`
 	// TLSMode is how the Gateway, as the TLS server, secures the connection from the protocol client.
-	TLSMode TLSServerMode `json:"tls_mode"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	TLSMode TLSServerMode `json:"tls_mode"`
 }
 
 type TLSServerMode string
@@ -287,7 +288,7 @@ type Upstream struct {
 	// Port is the port on the upstream resource that the Gateway forwards the connection to.
 	Port int `json:"port"`
 	// TLSMode is how the Gateway, as the TLS client, secures the connection to the upstream resource.
-	TLSMode TLSClientMode `json:"tls_mode"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	TLSMode TLSClientMode `json:"tls_mode"`
 }
 
 type TLSClientMode string
@@ -350,17 +351,17 @@ type AWSIAMAuth struct {
 	// Region signs the RDS auth token.
 	Region string `json:"region"`
 	// AssumeRoleARN is the role the Gateway assumes before signing the RDS auth token.
-	AssumeRoleARN string `json:"assume_role_arn,omitempty"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	AssumeRoleARN string `json:"assume_role_arn,omitempty"`
 }
 
 type GCPIAMAuth struct {
 	// ImpersonateServiceAccount is the service account the Gateway impersonates before fetching the
 	// Cloud SQL token.
-	ImpersonateServiceAccount string `json:"impersonate_service_account"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	ImpersonateServiceAccount string `json:"impersonate_service_account"`
 	// ProjectID is the project ID of the Cloud SQL instance.
-	ProjectID string `json:"project_id,omitempty"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	ProjectID string `json:"project_id,omitempty"`
 	// InstanceID is the name of the Cloud SQL instance.
-	InstanceID string `json:"instance_id"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	InstanceID string `json:"instance_id"`
 }
 
 func (a Auth) MarshalJSON() ([]byte, error) {
