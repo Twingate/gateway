@@ -431,7 +431,7 @@ func TestAuth_Validate(t *testing.T) {
 		},
 		{
 			name: "GCP IAM",
-			auth: Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com"}},
+			auth: Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com", InstanceID: "my-instance"}},
 		},
 	}
 
@@ -491,7 +491,6 @@ func TestAuth_Validate(t *testing.T) {
 		},
 		{
 			name:                 "GCP IAM without instance ID",
-			upstreamTLSMode:      TLSClientModeVerifyFull,
 			auth:                 Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com"}},
 			expectedError:        jwt.ErrTokenRequiredClaimMissing,
 			expectedErrorMessage: "\"instance_id\"",
