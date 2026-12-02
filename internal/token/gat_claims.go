@@ -39,7 +39,6 @@ var (
 	errInvalidPort           = errors.New("invalid port")
 	errInvalidTLSMode        = errors.New("invalid TLS mode")
 	errInvalidAuthType       = errors.New("invalid auth type")
-	errUnverifiedIAMUpstream = errors.New("IAM auth requires upstream TLS mode VERIFY_FULL or VERIFY_CA")
 	errInvalidServiceAccount = errors.New("invalid GCP service account")
 	errUnsupportedTLS        = errors.New("downstream TLS is not supported")
 )
@@ -318,14 +317,14 @@ const (
 )
 
 // validateAuths checks that the GAT carries at least one authentication method for the upstream
-// database, and that each one is valid for the upstream TLS mode.
+// database, and that each one is valid.
 func (m GatewayMetadata) validateAuths() error {
 	if len(m.Auths) == 0 {
 		return fmt.Errorf("%w \"%s\"", jwt.ErrTokenRequiredClaimMissing, "resource.gateway_metadata.auths")
 	}
 
 	for i, auth := range m.Auths {
-		if err := auth.Validate(m.Upstream.TLSMode); err != nil {
+		if err := auth.Validate(); err != nil {
 			return fmt.Errorf("resource.gateway_metadata.auths[%d]: %w", i, err)
 		}
 	}
@@ -400,7 +399,7 @@ func (a *Auth) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (a Auth) Validate(upstreamTLSMode TLSClientMode) error {
+func (a Auth) Validate() error {
 	if a.User == "" {
 		return fmt.Errorf("%w \"user\"", jwt.ErrTokenRequiredClaimMissing)
 	}
@@ -417,7 +416,7 @@ func (a Auth) Validate(upstreamTLSMode TLSClientMode) error {
 			return fmt.Errorf("%w \"region\"", jwt.ErrTokenRequiredClaimMissing)
 		}
 
-		return validateIAMUpstreamTLSMode(upstreamTLSMode)
+		return nil
 	case AuthTypeGCPIAM:
 		if a.GCPIAM.ImpersonateServiceAccount == "" {
 			return fmt.Errorf("%w \"impersonate_service_account\"", jwt.ErrTokenRequiredClaimMissing)
@@ -431,18 +430,10 @@ func (a Auth) Validate(upstreamTLSMode TLSClientMode) error {
 			return fmt.Errorf("%w \"instance_id\"", jwt.ErrTokenRequiredClaimMissing)
 		}
 
-		return validateIAMUpstreamTLSMode(upstreamTLSMode)
+		return nil
 	}
 
 	return fmt.Errorf("%w: %w %q", jwt.ErrTokenInvalidClaims, errInvalidAuthType, a.Type)
-}
-
-func validateIAMUpstreamTLSMode(mode TLSClientMode) error {
-	if mode != TLSClientModeVerifyFull && mode != TLSClientModeVerifyCA {
-		return fmt.Errorf("%w: %w %q: %q", jwt.ErrTokenInvalidClaims, errUnverifiedIAMUpstream, "resource.gateway_metadata.upstream.tls_mode", mode)
-	}
-
-	return nil
 }
 
 // PublicKey is a wrapper for ecdsa.PublicKey that adds support for JSON

@@ -418,115 +418,88 @@ func TestGatewayMetadata_ValidateAuths(t *testing.T) {
 
 func TestAuth_Validate(t *testing.T) {
 	validAuths := []struct {
-		name            string
-		upstreamTLSMode TLSClientMode
-		auth            Auth
+		name string
+		auth Auth
 	}{
 		{
-			name:            "password with upstream NONE",
-			upstreamTLSMode: TLSClientModeNone,
-			auth:            Auth{Type: AuthTypePassword, User: "viewer", Password: &PasswordAuth{Credential: "prod-viewer"}},
+			name: "password",
+			auth: Auth{Type: AuthTypePassword, User: "viewer", Password: &PasswordAuth{Credential: "prod-viewer"}},
 		},
 		{
-			name:            "AWS IAM with upstream VERIFY_FULL",
-			upstreamTLSMode: TLSClientModeVerifyFull,
-			auth:            Auth{Type: AuthTypeAWSIAM, User: "analytics", AWSIAM: &AWSIAMAuth{Region: "us-east-1"}},
+			name: "AWS IAM",
+			auth: Auth{Type: AuthTypeAWSIAM, User: "analytics", AWSIAM: &AWSIAMAuth{Region: "us-east-1"}},
 		},
 		{
-			name:            "GCP IAM with upstream VERIFY_CA",
-			upstreamTLSMode: TLSClientModeVerifyCA,
-			auth:            Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com", InstanceID: "my-instance"}},
+			name: "GCP IAM",
+			auth: Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com", InstanceID: "my-instance"}},
 		},
 	}
 
 	for _, tt := range validAuths {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.NoError(t, tt.auth.Validate(tt.upstreamTLSMode))
+			assert.NoError(t, tt.auth.Validate())
 		})
 	}
 
 	tests := []struct {
 		name                 string
-		upstreamTLSMode      TLSClientMode
 		auth                 Auth
 		expectedError        error
 		expectedErrorMessage string
 	}{
 		{
 			name:                 "Missing user",
-			upstreamTLSMode:      TLSClientModeVerifyFull,
 			auth:                 Auth{Type: AuthTypeGCPIAM, GCPIAM: &GCPIAMAuth{}},
 			expectedError:        jwt.ErrTokenRequiredClaimMissing,
 			expectedErrorMessage: "\"user\"",
 		},
 		{
 			name:                 "Invalid type",
-			upstreamTLSMode:      TLSClientModeVerifyFull,
 			auth:                 Auth{Type: "md5", User: "viewer"},
 			expectedError:        errInvalidAuthType,
 			expectedErrorMessage: "invalid auth type \"md5\"",
 		},
 		{
 			name:                 "Password without credential",
-			upstreamTLSMode:      TLSClientModeVerifyFull,
 			auth:                 Auth{Type: AuthTypePassword, User: "viewer", Password: &PasswordAuth{}},
 			expectedError:        jwt.ErrTokenRequiredClaimMissing,
 			expectedErrorMessage: "\"credential\"",
 		},
 		{
 			name:                 "AWS IAM without region",
-			upstreamTLSMode:      TLSClientModeVerifyFull,
 			auth:                 Auth{Type: AuthTypeAWSIAM, User: "analytics", AWSIAM: &AWSIAMAuth{}},
 			expectedError:        jwt.ErrTokenRequiredClaimMissing,
 			expectedErrorMessage: "\"region\"",
 		},
 		{
-			name:                 "AWS IAM with upstream INSECURE",
-			upstreamTLSMode:      TLSClientModeInsecure,
-			auth:                 Auth{Type: AuthTypeAWSIAM, User: "analytics", AWSIAM: &AWSIAMAuth{Region: "us-east-1"}},
-			expectedError:        errUnverifiedIAMUpstream,
-			expectedErrorMessage: "\"resource.gateway_metadata.upstream.tls_mode\": \"INSECURE\"",
-		},
-		{
 			name:                 "GCP IAM without impersonate service account",
-			upstreamTLSMode:      TLSClientModeVerifyFull,
 			auth:                 Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{}},
 			expectedError:        jwt.ErrTokenRequiredClaimMissing,
 			expectedErrorMessage: "\"impersonate_service_account\"",
 		},
 		{
 			name:                 "GCP IAM with non-service-account email",
-			upstreamTLSMode:      TLSClientModeVerifyFull,
 			auth:                 Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam"}},
 			expectedError:        errInvalidServiceAccount,
 			expectedErrorMessage: "invalid GCP service account \"db@my-project.iam\"",
 		},
 		{
 			name:                 "GCP IAM with service account suffix only",
-			upstreamTLSMode:      TLSClientModeVerifyFull,
 			auth:                 Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: ".gserviceaccount.com"}},
 			expectedError:        errInvalidServiceAccount,
 			expectedErrorMessage: "invalid GCP service account \".gserviceaccount.com\"",
 		},
 		{
 			name:                 "GCP IAM without instance ID",
-			upstreamTLSMode:      TLSClientModeVerifyFull,
 			auth:                 Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com"}},
 			expectedError:        jwt.ErrTokenRequiredClaimMissing,
 			expectedErrorMessage: "\"instance_id\"",
-		},
-		{
-			name:                 "GCP IAM with upstream NONE",
-			upstreamTLSMode:      TLSClientModeNone,
-			auth:                 Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com", InstanceID: "my-instance"}},
-			expectedError:        errUnverifiedIAMUpstream,
-			expectedErrorMessage: "\"resource.gateway_metadata.upstream.tls_mode\": \"NONE\"",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := tt.auth.Validate(tt.upstreamTLSMode)
+			err := tt.auth.Validate()
 
 			require.ErrorIs(t, err, tt.expectedError)
 			require.ErrorContains(t, err, tt.expectedErrorMessage)
