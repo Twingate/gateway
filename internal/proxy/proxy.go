@@ -179,6 +179,8 @@ func (p *Proxy) Start(listener net.Listener) error {
 		p.logger.System,
 	)
 	if err != nil {
+		_ = listener.Close()
+
 		return fmt.Errorf("failed to create connect listener: %w", err)
 	}
 
