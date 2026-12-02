@@ -489,6 +489,13 @@ func TestAuth_Validate(t *testing.T) {
 			expectedError:        errInvalidServiceAccount,
 			expectedErrorMessage: "invalid GCP service account \".gserviceaccount.com\"",
 		},
+		{
+			name:                 "GCP IAM without instance ID",
+			upstreamTLSMode:      TLSClientModeVerifyFull,
+			auth:                 Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com"}},
+			expectedError:        jwt.ErrTokenRequiredClaimMissing,
+			expectedErrorMessage: "\"instance_id\"",
+		},
 	}
 
 	for _, tt := range tests {
@@ -827,8 +834,8 @@ func TestAuth_JSONRoundTrip(t *testing.T) {
 		},
 		{
 			name: "GCP IAM",
-			json: `{"type": "gcp_iam", "user": "db@my-project.iam", "impersonate_service_account": "db@my-project.iam.gserviceaccount.com"}`,
-			want: Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com"}},
+			json: `{"type": "gcp_iam", "user": "db@my-project.iam", "impersonate_service_account": "db@my-project.iam.gserviceaccount.com", "project_id": "my-project", "instance_id": "my-instance"}`,
+			want: Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com", ProjectID: "my-project", InstanceID: "my-instance"}},
 		},
 		{
 			name: "Unknown type",
