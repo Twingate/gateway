@@ -830,7 +830,7 @@ func TestCloudSQLCAProvider_Fetch_NoCredentials(t *testing.T) {
 }
 
 func TestCloudSQLConnectionInfo_TLSConfig_VerifyFull(t *testing.T) {
-	const listedName = "db.us-central1.sql.goog."
+	listedNames := []string{"custom.domain.int.", "db.us-central1.sql.goog."}
 
 	sharedCA := newTestCA(t, data.ProxyCert, data.ProxyKey)
 	untrusted := newTestCA(t, data.ServerCert, data.ServerKey).issue(t, "", "db.us-central1.sql.goog")
@@ -838,7 +838,7 @@ func TestCloudSQLConnectionInfo_TLSConfig_VerifyFull(t *testing.T) {
 	rootCAs := x509.NewCertPool()
 	rootCAs.AddCert(sharedCA.cert)
 
-	config := (&cloudSQLConnectionInfo{rootCAs: rootCAs, commonName: "acme-int:db", dnsNames: []string{listedName}}).tlsConfig()
+	config := (&cloudSQLConnectionInfo{rootCAs: rootCAs, commonName: "acme-int:db", dnsNames: listedNames}).tlsConfig()
 
 	tests := []struct {
 		name    string
@@ -846,7 +846,7 @@ func TestCloudSQLConnectionInfo_TLSConfig_VerifyFull(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name: "a certificate from the shared CA with the listed name",
+			name: "a certificate from the shared CA with a listed name",
 			// The Admin API lists the name with a trailing dot. A certificate name without the dot
 			// still matches it.
 			cert: sharedCA.issue(t, "", "db.us-central1.sql.goog"),
@@ -857,7 +857,7 @@ func TestCloudSQLConnectionInfo_TLSConfig_VerifyFull(t *testing.T) {
 			wantErr: errCloudSQLNameMismatch,
 		},
 		{
-			name:    "a certificate from another CA with the listed name",
+			name:    "a certificate from another CA with a listed name",
 			cert:    untrusted,
 			wantErr: x509.UnknownAuthorityError{Cert: untrusted},
 		},
@@ -906,11 +906,9 @@ func TestCloudSQLConnectionInfo_TLSConfig_VerifyCA(t *testing.T) {
 }
 
 func TestCloudSQLConnectionInfo_Verify(t *testing.T) {
-	const (
-		commonName = "acme-int:db"
-		listedName = "db.us-central1.sql.goog."
-	)
+	const commonName = "acme-int:db"
 
+	listedNames := []string{"custom.domain.int.", "db.us-central1.sql.goog."}
 	notAfter := time.Now().Add(time.Hour)
 
 	tests := []struct {
@@ -920,24 +918,24 @@ func TestCloudSQLConnectionInfo_Verify(t *testing.T) {
 		wantErr  error
 	}{
 		{
-			name:     "the certificate contains the listed name",
-			cert:     newTestCertificate(t, "", false, notAfter, listedName),
-			dnsNames: []string{listedName},
+			name:     "the certificate contains a listed name",
+			cert:     newTestCertificate(t, "", false, notAfter, listedNames[1]),
+			dnsNames: listedNames,
 		},
 		{
-			name:     "the certificate lacks the listed name and has the common name of the instance",
+			name:     "the certificate lacks the listed names and has the common name of the instance",
 			cert:     newTestCertificate(t, commonName, false, notAfter, "other.us-central1.sql.goog"),
-			dnsNames: []string{listedName},
+			dnsNames: listedNames,
 		},
 		{
-			name:     "the certificate lacks the listed name and has another instance's common name",
+			name:     "the certificate lacks the listed names and has another instance's common name",
 			cert:     newTestCertificate(t, "acme-int:other", false, notAfter, "other.us-central1.sql.goog"),
-			dnsNames: []string{listedName},
+			dnsNames: listedNames,
 			wantErr:  errCloudSQLNameMismatch,
 		},
 		{
 			name:    "the Admin API lists no name and the certificate has no common name",
-			cert:    newTestCertificate(t, "", false, notAfter, listedName),
+			cert:    newTestCertificate(t, "", false, notAfter, listedNames[1]),
 			wantErr: errCloudSQLNameMismatch,
 		},
 	}
