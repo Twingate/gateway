@@ -358,7 +358,7 @@ type GCPIAMAuth struct {
 	// Cloud SQL token.
 	ImpersonateServiceAccount string `json:"impersonate_service_account"`
 	// ProjectID is the project ID of the Cloud SQL instance.
-	ProjectID string `json:"project_id,omitempty"`
+	ProjectID string `json:"project_id"`
 	// InstanceID is the name of the Cloud SQL instance.
 	InstanceID string `json:"instance_id"`
 }
@@ -424,6 +424,10 @@ func (a Auth) Validate() error {
 
 		if name, ok := strings.CutSuffix(a.GCPIAM.ImpersonateServiceAccount, serviceAccountSuffix); !ok || name == "" {
 			return fmt.Errorf("%w: %w %q", jwt.ErrTokenInvalidClaims, errInvalidServiceAccount, a.GCPIAM.ImpersonateServiceAccount)
+		}
+
+		if a.GCPIAM.ProjectID == "" {
+			return fmt.Errorf("%w \"project_id\"", jwt.ErrTokenRequiredClaimMissing)
 		}
 
 		if a.GCPIAM.InstanceID == "" {

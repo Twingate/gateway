@@ -13,10 +13,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
+	"google.golang.org/api/option"
+	"google.golang.org/api/sqladmin/v1"
 
 	lru "github.com/hashicorp/golang-lru/v2"
 
@@ -38,12 +41,14 @@ var (
 type caBundle struct {
 	pool          *x509.CertPool
 	version       string
+	dnsNames      []string
 	cancelRefresh context.CancelFunc
 }
 
 // tlsManager builds upstream TLS configs, caching CA certificates and refreshing each bundle in its own loop.
 type tlsManager struct {
-	aws *awsCAProvider
+	aws      *awsCAProvider
+	cloudSQL *cloudSQLCAProvider
 
 	caPool    *x509.CertPool
 	logger    *zap.Logger
@@ -60,10 +65,11 @@ func newTLSManager(caPool *x509.CertPool, logger *zap.Logger) (*tlsManager, erro
 	}
 
 	return &tlsManager{
-		aws:    newAWSCAProvider(),
-		caPool: caPool,
-		logger: logger,
-		cache:  cache,
+		aws:      newAWSCAProvider(),
+		cloudSQL: newCloudSQLCAProvider(),
+		caPool:   caPool,
+		logger:   logger,
+		cache:    cache,
 	}, nil
 }
 
@@ -76,7 +82,16 @@ func (m *tlsManager) tlsConfig(ctx context.Context, auth token.Auth, tlsMode tok
 	switch auth.Type {
 	case token.AuthTypeAWSIAM:
 		return backendtls.NewUpstreamTLSConfig(token.TLSClientModeVerifyFull, m.get(ctx, auth).pool)
-	case token.AuthTypePassword, token.AuthTypeGCPIAM:
+	case token.AuthTypeGCPIAM:
+		bundle := m.get(ctx, auth)
+		connectionInfo := &cloudSQLConnectionInfo{
+			rootCAs:    bundle.pool,
+			commonName: cloudSQLCommonName(auth.GCPIAM.ProjectID, auth.GCPIAM.InstanceID),
+			dnsNames:   bundle.dnsNames,
+		}
+
+		return connectionInfo.tlsConfig()
+	case token.AuthTypePassword:
 		fallthrough
 	default:
 		return backendtls.NewUpstreamTLSConfig(tlsMode, m.caPool)
@@ -154,7 +169,9 @@ func (m *tlsManager) fetch(ctx context.Context, auth token.Auth, version string)
 	switch auth.Type {
 	case token.AuthTypeAWSIAM:
 		certs, bundle.version, err = m.aws.fetch(ctx, auth.AWSIAM, version)
-	case token.AuthTypePassword, token.AuthTypeGCPIAM:
+	case token.AuthTypeGCPIAM:
+		certs, bundle.dnsNames, err = m.cloudSQL.fetch(ctx, auth.GCPIAM)
+	case token.AuthTypePassword:
 		fallthrough
 	default:
 		return &caBundle{pool: m.caPool}, nil
@@ -200,7 +217,9 @@ func getCacheKey(auth token.Auth) string {
 	switch auth.Type {
 	case token.AuthTypeAWSIAM:
 		return fmt.Sprintf("%s/%s", auth.Type, auth.AWSIAM.Region)
-	case token.AuthTypePassword, token.AuthTypeGCPIAM:
+	case token.AuthTypeGCPIAM:
+		return fmt.Sprintf("%s/%s", auth.Type, cloudSQLCommonName(auth.GCPIAM.ProjectID, auth.GCPIAM.InstanceID))
+	case token.AuthTypePassword:
 		fallthrough
 	default:
 		return string(auth.Type)
@@ -211,7 +230,9 @@ func getRefreshInterval(auth token.Auth) (time.Duration, bool) {
 	switch auth.Type {
 	case token.AuthTypeAWSIAM:
 		return awsCARefreshInterval, true
-	case token.AuthTypePassword, token.AuthTypeGCPIAM:
+	case token.AuthTypeGCPIAM:
+		return cloudSQLCARefreshInterval, true
+	case token.AuthTypePassword:
 		fallthrough
 	default:
 		return 0, false
@@ -317,4 +338,123 @@ func awsCABundleURL(region string) string {
 	}
 
 	return fmt.Sprintf("https://%s/%s/%s-bundle.pem", host, region, region)
+}
+
+const cloudSQLCARefreshInterval = time.Hour
+
+var errCloudSQLNameMismatch = errors.New("certificate does not belong to the Cloud SQL instance")
+
+type cloudSQLCAProvider struct {
+	options []option.ClientOption
+
+	mu      sync.Mutex
+	service *sqladmin.Service
+}
+
+func newCloudSQLCAProvider() *cloudSQLCAProvider {
+	return &cloudSQLCAProvider{
+		options: []option.ClientOption{
+			option.WithScopes(sqladmin.SqlserviceAdminScope),
+			option.WithUserAgent(useragent.String()),
+		},
+	}
+}
+
+// fetch returns the instance's server CA certificates and the DNS names the Admin API lists for it.
+func (p *cloudSQLCAProvider) fetch(ctx context.Context, auth *token.GCPIAMAuth) ([]*x509.Certificate, []string, error) {
+	service, err := p.adminService(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	instance, err := service.Instances.Get(auth.ProjectID, auth.InstanceID).
+		Fields("serverCaCert/cert", "dnsNames/name").
+		Context(ctx).
+		Do()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if instance.ServerCaCert == nil {
+		return nil, nil, fmt.Errorf("%w: the instance has no server CA", errInvalidCA)
+	}
+
+	certs, err := parseCACertificates([]byte(instance.ServerCaCert.Cert))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var dnsNames []string
+	for _, dnsName := range instance.DnsNames {
+		dnsNames = append(dnsNames, dnsName.Name)
+	}
+
+	return certs, dnsNames, nil
+}
+
+// adminService creates the Admin API client on first use and not at startup, since a Gateway that
+// never connects to Cloud SQL may have no Google credentials.
+func (p *cloudSQLCAProvider) adminService(ctx context.Context) (*sqladmin.Service, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.service == nil {
+		// The client outlives the fetch that creates it, so it must not end with that fetch's context.
+		service, err := sqladmin.NewService(context.WithoutCancel(ctx), p.options...)
+		if err != nil {
+			return nil, err
+		}
+
+		p.service = service
+	}
+
+	return p.service, nil
+}
+
+func cloudSQLCommonName(project, instance string) string {
+	return fmt.Sprintf("%s:%s", project, instance)
+}
+
+type cloudSQLConnectionInfo struct {
+	rootCAs    *x509.CertPool
+	commonName string
+	dnsNames   []string
+}
+
+// tlsConfig verifies the certificate of a Cloud SQL instance in three steps:
+//
+//  1. The certificate must chain to a CA in rootCAs.
+//  2. The certificate is accepted if it is valid for one of the DNS names the Cloud SQL Admin API
+//     lists for the instance.
+//  3. Otherwise, it is accepted only if its common name matches "project:instance".
+//
+// The address the Gateway dials is not checked, since no Cloud SQL certificate carries it when it
+// is an IP address.
+func (c *cloudSQLConnectionInfo) tlsConfig() *tls.Config {
+	config := backendtls.NewUpstreamTLSConfig(token.TLSClientModeVerifyCA, c.rootCAs)
+
+	verifyChain := config.VerifyConnection
+	config.VerifyConnection = func(cs tls.ConnectionState) error {
+		if err := verifyChain(cs); err != nil {
+			return err
+		}
+
+		return c.verify(cs.PeerCertificates[0])
+	}
+
+	return config
+}
+
+func (c *cloudSQLConnectionInfo) verify(cert *x509.Certificate) error {
+	for _, dnsName := range c.dnsNames {
+		if cert.VerifyHostname(dnsName) == nil {
+			return nil
+		}
+	}
+
+	if cert.Subject.CommonName == c.commonName {
+		return nil
+	}
+
+	return fmt.Errorf("%w %q", errCloudSQLNameMismatch, c.commonName)
 }

@@ -5,18 +5,23 @@ package postgres
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
+	"io/fs"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,11 +32,24 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/api/option"
+	"google.golang.org/api/sqladmin/v1"
 
 	"gateway/internal/token"
+	"gateway/test/data"
 )
 
 const testCAKey = "aws_iam/eu-west-1"
+
+var gcpIAMAuth = token.Auth{
+	Type: token.AuthTypeGCPIAM,
+	User: "db@acme-int.iam",
+	GCPIAM: &token.GCPIAMAuth{
+		ImpersonateServiceAccount: "db@acme-int.iam.gserviceaccount.com",
+		ProjectID:                 "acme-int",
+		InstanceID:                "db",
+	},
+}
 
 var errCAServerDown = errors.New("CA server down")
 
@@ -113,7 +131,9 @@ func newTestCACerts(t *testing.T, commonName string) ([]*x509.Certificate, *x509
 	return []*x509.Certificate{cert}, pool
 }
 
-func newTestCertificate(t *testing.T, commonName string, isCA bool, notAfter time.Time) *x509.Certificate {
+func newTestCertificate(
+	t *testing.T, commonName string, isCA bool, notAfter time.Time, dnsNames ...string,
+) *x509.Certificate {
 	t.Helper()
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -122,6 +142,7 @@ func newTestCertificate(t *testing.T, commonName string, isCA bool, notAfter tim
 	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: commonName},
+		DNSNames:              dnsNames,
 		NotBefore:             time.Now().Add(-24 * time.Hour),
 		NotAfter:              notAfter,
 		IsCA:                  isCA,
@@ -129,6 +150,41 @@ func newTestCertificate(t *testing.T, commonName string, isCA bool, notAfter tim
 	}
 
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	certificate, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	return certificate
+}
+
+type testCA struct {
+	cert *x509.Certificate
+	key  crypto.PrivateKey
+}
+
+func newTestCA(t *testing.T, certPEM, keyPEM []byte) *testCA {
+	t.Helper()
+
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	require.NoError(t, err)
+
+	return &testCA{cert: pair.Leaf, key: pair.PrivateKey}
+}
+
+func (ca *testCA) issue(t *testing.T, commonName string, dnsNames ...string) *x509.Certificate {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	template := &x509.Certificate{
+		Subject:  pkix.Name{CommonName: commonName},
+		DNSNames: dnsNames,
+		NotAfter: ca.cert.NotAfter,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, &key.PublicKey, ca.key)
 	require.NoError(t, err)
 
 	certificate, err := x509.ParseCertificate(der)
@@ -183,6 +239,27 @@ func TestTLSManager_TLSConfig_AWSIAM(t *testing.T) {
 	require.NotNil(t, got)
 	assert.False(t, got.InsecureSkipVerify, "hostname should be verified")
 	assert.True(t, want.Equal(got.RootCAs))
+}
+
+func TestTLSManager_TLSConfig_GCPIAM(t *testing.T) {
+	serverCA := newTestCA(t, data.ProxyCert, data.ProxyKey)
+
+	manager, err := newTLSManager(x509.NewCertPool(), zap.NewNop())
+	require.NoError(t, err)
+
+	manager.cloudSQL = newTestCloudSQLCAProvider(t, func(w http.ResponseWriter, _ *http.Request) {
+		instance := &sqladmin.DatabaseInstance{
+			ServerCaCert: &sqladmin.SslCert{Cert: string(data.ProxyCert)},
+			DnsNames:     []*sqladmin.DnsNameMapping{{Name: "db.us-central1.sql.goog."}},
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(instance))
+	})
+	manager.start(t.Context())
+
+	config := manager.tlsConfig(t.Context(), gcpIAMAuth, token.TLSClientModeNone)
+	cert := serverCA.issue(t, "", "db.us-central1.sql.goog")
+
+	require.NoError(t, config.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}))
 }
 
 func TestTLSManager_TLSConfig_Password(t *testing.T) {
@@ -386,6 +463,11 @@ func TestGetCacheKey(t *testing.T) {
 			want: "aws_iam/eu-west-1",
 		},
 		{
+			name: "a Cloud SQL instance",
+			auth: gcpIAMAuth,
+			want: "gcp_iam/acme-int:db",
+		},
+		{
 			name: "an auth type with no CA to fetch",
 			auth: passwordAuth,
 			want: "password",
@@ -410,6 +492,12 @@ func TestGetRefreshInterval(t *testing.T) {
 			name:   "an AWS region",
 			auth:   awsIAMAuth,
 			want:   awsCARefreshInterval,
+			wantOK: true,
+		},
+		{
+			name:   "a Cloud SQL instance",
+			auth:   gcpIAMAuth,
+			want:   cloudSQLCARefreshInterval,
 			wantOK: true,
 		},
 		{
@@ -633,6 +721,232 @@ func TestAWSCABundleURL(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, awsCABundleURL(tt.region))
+		})
+	}
+}
+
+// newTestCloudSQLCAProvider returns a provider whose Admin API requests all go to a test server that
+// runs handler. With a nil handler, nothing listens at the server's address.
+func newTestCloudSQLCAProvider(t *testing.T, handler http.HandlerFunc) *cloudSQLCAProvider {
+	t.Helper()
+
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	if handler == nil {
+		server.Close()
+	}
+
+	provider := newCloudSQLCAProvider()
+	provider.options = []option.ClientOption{option.WithEndpoint(server.URL), option.WithoutAuthentication()}
+
+	return provider
+}
+
+func TestCloudSQLCAProvider_Fetch(t *testing.T) {
+	const dnsName = "db.us-central1.sql.goog."
+
+	regional := newTestCertificate(t, "Regional CA", true, time.Now().Add(time.Hour))
+	root := newTestCertificate(t, "Root CA", true, time.Now().Add(time.Hour))
+
+	instance := &sqladmin.DatabaseInstance{
+		ServerCaCert: &sqladmin.SslCert{
+			Cert: string(encodeCertificates(regional.Raw, root.Raw)),
+		},
+		DnsNames: []*sqladmin.DnsNameMapping{{Name: dnsName}},
+	}
+
+	provider := newTestCloudSQLCAProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/projects/acme-int/instances/db", r.URL.Path)
+		assert.Equal(t, "serverCaCert/cert,dnsNames/name", r.URL.Query().Get("fields"))
+
+		assert.NoError(t, json.NewEncoder(w).Encode(instance))
+	})
+
+	certs, dnsNames, err := provider.fetch(t.Context(), gcpIAMAuth.GCPIAM)
+
+	require.NoError(t, err)
+	assert.Equal(t, []*x509.Certificate{regional, root}, certs)
+	assert.Equal(t, []string{dnsName}, dnsNames)
+}
+
+func TestCloudSQLCAProvider_Fetch_Error(t *testing.T) {
+	tests := []struct {
+		name            string
+		instance        *sqladmin.DatabaseInstance
+		wantErr         error
+		wantErrContains string
+	}{
+		{
+			name:     "the instance has no server CA",
+			instance: &sqladmin.DatabaseInstance{},
+			wantErr:  errInvalidCA,
+		},
+		{
+			name:     "the server CA is not a certificate",
+			instance: &sqladmin.DatabaseInstance{ServerCaCert: &sqladmin.SslCert{Cert: "not a certificate"}},
+			wantErr:  errInvalidCA,
+		},
+		{
+			name:            "the Gateway may not read the instance",
+			wantErrContains: "HTTP response code 403",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := newTestCloudSQLCAProvider(t, func(w http.ResponseWriter, _ *http.Request) {
+				if tt.instance == nil {
+					w.WriteHeader(http.StatusForbidden)
+
+					return
+				}
+
+				assert.NoError(t, json.NewEncoder(w).Encode(tt.instance))
+			})
+
+			certs, dnsNames, err := provider.fetch(t.Context(), gcpIAMAuth.GCPIAM)
+
+			if tt.wantErrContains != "" {
+				require.ErrorContains(t, err, tt.wantErrContains)
+			} else {
+				require.ErrorIs(t, err, tt.wantErr)
+			}
+
+			assert.Nil(t, certs)
+			assert.Nil(t, dnsNames)
+		})
+	}
+}
+
+func TestCloudSQLCAProvider_Fetch_NoCredentials(t *testing.T) {
+	provider := &cloudSQLCAProvider{options: []option.ClientOption{
+		option.WithAuthCredentialsFile(option.ServiceAccount, filepath.Join(t.TempDir(), "missing.json")),
+	}}
+
+	_, _, err := provider.fetch(t.Context(), gcpIAMAuth.GCPIAM)
+
+	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+func TestCloudSQLConnectionInfo_TLSConfig_VerifyFull(t *testing.T) {
+	const listedName = "db.us-central1.sql.goog."
+
+	sharedCA := newTestCA(t, data.ProxyCert, data.ProxyKey)
+	untrusted := newTestCA(t, data.ServerCert, data.ServerKey).issue(t, "", "db.us-central1.sql.goog")
+
+	rootCAs := x509.NewCertPool()
+	rootCAs.AddCert(sharedCA.cert)
+
+	config := (&cloudSQLConnectionInfo{rootCAs: rootCAs, commonName: "acme-int:db", dnsNames: []string{listedName}}).tlsConfig()
+
+	tests := []struct {
+		name    string
+		cert    *x509.Certificate
+		wantErr error
+	}{
+		{
+			name: "a certificate from the shared CA with the listed name",
+			// The Admin API lists the name with a trailing dot. A certificate name without the dot
+			// still matches it.
+			cert: sharedCA.issue(t, "", "db.us-central1.sql.goog"),
+		},
+		{
+			name:    "a certificate from the shared CA with another instance's name",
+			cert:    sharedCA.issue(t, "", "other.us-central1.sql.goog"),
+			wantErr: errCloudSQLNameMismatch,
+		},
+		{
+			name:    "a certificate from another CA with the listed name",
+			cert:    untrusted,
+			wantErr: x509.UnknownAuthorityError{Cert: untrusted},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := config.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{tt.cert}})
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestCloudSQLConnectionInfo_TLSConfig_VerifyCA(t *testing.T) {
+	serverCA := newTestCA(t, data.ProxyCert, data.ProxyKey)
+
+	rootCAs := x509.NewCertPool()
+	rootCAs.AddCert(serverCA.cert)
+
+	config := (&cloudSQLConnectionInfo{rootCAs: rootCAs, commonName: "acme-int:db"}).tlsConfig()
+
+	tests := []struct {
+		name    string
+		cert    *x509.Certificate
+		wantErr error
+	}{
+		{
+			name: "a certificate from the server CA with the common name of the instance",
+			cert: serverCA.issue(t, "acme-int:db"),
+		},
+		{
+			name:    "a certificate from the server CA with another instance's common name",
+			cert:    serverCA.issue(t, "acme-int:other"),
+			wantErr: errCloudSQLNameMismatch,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := config.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{tt.cert}})
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestCloudSQLConnectionInfo_Verify(t *testing.T) {
+	const (
+		commonName = "acme-int:db"
+		listedName = "db.us-central1.sql.goog."
+	)
+
+	notAfter := time.Now().Add(time.Hour)
+
+	tests := []struct {
+		name     string
+		cert     *x509.Certificate
+		dnsNames []string
+		wantErr  error
+	}{
+		{
+			name:     "the certificate contains the listed name",
+			cert:     newTestCertificate(t, "", false, notAfter, listedName),
+			dnsNames: []string{listedName},
+		},
+		{
+			name:     "the certificate lacks the listed name and has the common name of the instance",
+			cert:     newTestCertificate(t, commonName, false, notAfter, "other.us-central1.sql.goog"),
+			dnsNames: []string{listedName},
+		},
+		{
+			name:     "the certificate lacks the listed name and has another instance's common name",
+			cert:     newTestCertificate(t, "acme-int:other", false, notAfter, "other.us-central1.sql.goog"),
+			dnsNames: []string{listedName},
+			wantErr:  errCloudSQLNameMismatch,
+		},
+		{
+			name:    "the Admin API lists no name and the certificate has no common name",
+			cert:    newTestCertificate(t, "", false, notAfter, listedName),
+			wantErr: errCloudSQLNameMismatch,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := (&cloudSQLConnectionInfo{commonName: commonName, dnsNames: tt.dnsNames}).verify(tt.cert)
+
+			assert.ErrorIs(t, err, tt.wantErr)
 		})
 	}
 }
