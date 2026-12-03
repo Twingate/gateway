@@ -4,10 +4,10 @@
 package postgres
 
 import (
-	"crypto/tls"
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -70,6 +70,8 @@ func newTestProxy(t *testing.T) *Proxy {
 		},
 	}, []gatewayconfig.UpstreamTrustedCABundle{{File: testCertificateFile}}, metrics.RegisterDBMetrics(prometheus.NewRegistry()), logging.NewNop())
 	require.NoError(t, err)
+
+	config.tlsManager.aws.client = &http.Client{Transport: &stubCAServer{errFrom: 1}}
 
 	return NewProxy(*config)
 }
@@ -135,19 +137,15 @@ var awsIAMAuth = token.Auth{
 
 // newEstablishedSession returns a session whose client is logged in to a fake database, with
 // the proxy relaying between them. It logs in with the aws_iam auth type, whose token is sent
-// as a cleartext password that the fake database accepts.
-func newEstablishedSession(t *testing.T, tlsMode token.TLSClientMode) *testSession {
+// as a cleartext password that the fake database accepts, always over TLS.
+func newEstablishedSession(t *testing.T) *testSession {
 	t.Helper()
 
 	listener, address := newUpstreamListener(t)
-	session := newSession(t, address, tlsMode, awsIAMAuth)
+	session := newSession(t, address, token.TLSClientModeVerifyFull, awsIAMAuth)
 	sendStartup(t, session.client)
 
-	upstreamConn := acceptUpstream(t, listener)
-	if tlsMode != token.TLSClientModeNone {
-		upstreamConn = acceptTLS(t, upstreamConn)
-	}
-
+	upstreamConn := acceptTLS(t, acceptUpstream(t, listener))
 	upstream := acceptAuthentication(t, upstreamConn)
 
 	// The client sees the session state the upstream authentication consumed.
@@ -168,7 +166,12 @@ func newEstablishedSession(t *testing.T, tlsMode token.TLSClientMode) *testSessi
 func newSession(t *testing.T, address string, tlsMode token.TLSClientMode, auth token.Auth) *testSession {
 	t.Helper()
 
-	proxy := newTestProxy(t)
+	return serveSession(t, newTestProxy(t), address, tlsMode, auth)
+}
+
+func serveSession(t *testing.T, proxy *Proxy, address string, tlsMode token.TLSClientMode, auth token.Auth) *testSession {
+	t.Helper()
+
 	core, auditLogs := zapobserver.New(zap.InfoLevel)
 	proxy.config.logger.Audit = zap.New(core)
 	clientConn, serverConn := testutil.TCPPipe(t)
@@ -291,7 +294,7 @@ func TestProxy_Start_ServesUntilListenerCloses(t *testing.T) {
 }
 
 func TestProxy_ServeConn(t *testing.T) {
-	session := newEstablishedSession(t, token.TLSClientModeNone)
+	session := newEstablishedSession(t)
 
 	// A query round trip through the relay.
 	session.client.Send(&pgproto3.Query{String: "SELECT 1"})
@@ -334,7 +337,7 @@ func TestProxy_ServeConn(t *testing.T) {
 }
 
 func TestProxy_ServeConn_RelayError(t *testing.T) {
-	session := newEstablishedSession(t, token.TLSClientModeNone)
+	session := newEstablishedSession(t)
 
 	session.client.Send(unknownMessage{})
 	require.NoError(t, session.client.Flush())
@@ -346,25 +349,6 @@ func TestProxy_ServeConn_RelayError(t *testing.T) {
 		connAuditLine("pg_disconnect", map[string]any{"db": loginDB, "error": "relay_failed"}),
 	}
 	assert.Equal(t, want, takeLines(session.auditLogs))
-}
-
-// TestProxy_ServeConn_TLS authenticates over TLS, verifying the upstream certificate.
-func TestProxy_ServeConn_TLS(t *testing.T) {
-	session := newEstablishedSession(t, token.TLSClientModeVerifyFull)
-
-	_, ok := session.serverConn.(*tls.Conn)
-	require.True(t, ok)
-
-	session.client.Send(&pgproto3.Terminate{})
-	require.NoError(t, session.client.Flush())
-
-	got, err := session.server.Receive()
-	require.NoError(t, err)
-	assert.IsType(t, &pgproto3.Terminate{}, got)
-	require.NoError(t, session.serverConn.Close())
-
-	require.NoError(t, waitServe(t, session.done))
-	testutil.AssertEOF(t, session.clientConn)
 }
 
 func TestProxy_ServeConn_StartupError(t *testing.T) {
@@ -448,7 +432,7 @@ func TestProxy_ServeConn_CompleteLoginFails(t *testing.T) {
 	sendStartup(t, pgproto3.NewFrontend(clientConn, clientConn))
 	require.NoError(t, clientConn.Close())
 
-	acceptAuthentication(t, acceptUpstream(t, listener))
+	acceptAuthentication(t, acceptTLS(t, acceptUpstream(t, listener)))
 
 	require.ErrorIs(t, waitServe(t, done), errFailedToCompleteLogin)
 }
@@ -612,7 +596,7 @@ func TestProxy_ServeConn_CancelUpstreamUnreachable(t *testing.T) {
 }
 
 func TestProxy_Shutdown_ClosesActiveConnection(t *testing.T) {
-	session := newEstablishedSession(t, token.TLSClientModeNone)
+	session := newEstablishedSession(t)
 
 	require.Eventually(t, func() bool {
 		return connCount(session.proxy) == 1

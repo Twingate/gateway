@@ -1,0 +1,320 @@
+// Copyright (c) Twingate Inc.
+// SPDX-License-Identifier: MPL-2.0
+
+package postgres
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+	"golang.org/x/sync/singleflight"
+
+	lru "github.com/hashicorp/golang-lru/v2"
+
+	backendtls "gateway/internal/backend/tls"
+	"gateway/internal/token"
+	"gateway/internal/util/useragent"
+)
+
+const (
+	maxCachedCABundles = 1024
+	caFetchTimeout     = 5 * time.Second
+)
+
+var (
+	errInvalidCA     = errors.New("invalid CA")
+	errCANotModified = errors.New("CA bundle not modified")
+)
+
+type caBundle struct {
+	pool          *x509.CertPool
+	version       string
+	cancelRefresh context.CancelFunc
+}
+
+// tlsManager builds upstream TLS configs, caching CA certificates and refreshing each bundle in its own loop.
+type tlsManager struct {
+	aws *awsCAProvider
+
+	caPool    *x509.CertPool
+	logger    *zap.Logger
+	cache     *lru.Cache[string, *caBundle]
+	refreshes singleflight.Group
+	// stopped is closed when the Gateway stops, which ends every refresh loop.
+	stopped <-chan struct{}
+}
+
+func newTLSManager(caPool *x509.CertPool, logger *zap.Logger) (*tlsManager, error) {
+	cache, err := lru.NewWithEvict(maxCachedCABundles, func(_ string, bundle *caBundle) { bundle.cancelRefresh() })
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the CA bundle cache: %w", err)
+	}
+
+	return &tlsManager{
+		aws:    newAWSCAProvider(),
+		caPool: caPool,
+		logger: logger,
+		cache:  cache,
+	}, nil
+}
+
+func (m *tlsManager) start(ctx context.Context) {
+	m.stopped = ctx.Done()
+}
+
+// tlsConfig returns the TLS config for connecting to the database.
+func (m *tlsManager) tlsConfig(ctx context.Context, auth token.Auth, tlsMode token.TLSClientMode) *tls.Config {
+	switch auth.Type {
+	case token.AuthTypeAWSIAM:
+		return backendtls.NewUpstreamTLSConfig(token.TLSClientModeVerifyFull, m.get(ctx, auth).pool)
+	case token.AuthTypePassword, token.AuthTypeGCPIAM:
+		fallthrough
+	default:
+		return backendtls.NewUpstreamTLSConfig(tlsMode, m.caPool)
+	}
+}
+
+// get returns the database's CA bundle, whose pool is the Gateway's CA pool with the database's CA
+// certificates added.
+func (m *tlsManager) get(ctx context.Context, auth token.Auth) *caBundle {
+	key := getCacheKey(auth)
+
+	if cached, ok := m.cache.Get(key); ok {
+		return cached
+	}
+
+	// Lookups of the same key share a refresh.
+	_, _, _ = m.refreshes.Do(key, func() (any, error) {
+		return nil, m.refresh(ctx, auth, key)
+	})
+
+	if bundle, ok := m.cache.Get(key); ok {
+		return bundle
+	}
+
+	return &caBundle{pool: m.caPool}
+}
+
+func (m *tlsManager) refresh(ctx context.Context, auth token.Auth, key string) error {
+	cached, ok := m.cache.Peek(key)
+
+	var cachedVersion string
+	if ok {
+		cachedVersion = cached.version
+	}
+
+	fetchCtx, cancel := context.WithTimeout(ctx, caFetchTimeout)
+	defer cancel()
+
+	bundle, err := m.fetch(fetchCtx, auth, cachedVersion)
+	if errors.Is(err, errCANotModified) {
+		return nil
+	}
+
+	if err != nil {
+		m.logger.Warn("Failed to fetch the upstream CA bundle", zap.String("ca_bundle", key), zap.Error(err))
+
+		return err
+	}
+
+	m.logger.Info("Fetched the upstream CA bundle", zap.String("ca_bundle", key), zap.String("version", bundle.version))
+
+	if ok {
+		cached.cancelRefresh()
+	}
+
+	// The loop outlives the lookup that fetched the certificates, until the bundle is replaced or evicted.
+	refreshCtx, cancelRefresh := context.WithCancel(context.WithoutCancel(ctx))
+	bundle.cancelRefresh = cancelRefresh
+
+	go m.refreshLoop(refreshCtx, auth, key)
+
+	m.cache.Add(key, bundle)
+
+	return nil
+}
+
+// fetch returns a new CA bundle, or errCANotModified when the source still serves version.
+func (m *tlsManager) fetch(ctx context.Context, auth token.Auth, version string) (*caBundle, error) {
+	var (
+		bundle caBundle
+		certs  []*x509.Certificate
+		err    error
+	)
+
+	switch auth.Type {
+	case token.AuthTypeAWSIAM:
+		certs, bundle.version, err = m.aws.fetch(ctx, auth.AWSIAM, version)
+	case token.AuthTypePassword, token.AuthTypeGCPIAM:
+		fallthrough
+	default:
+		return &caBundle{pool: m.caPool}, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	bundle.pool = m.caPool.Clone()
+	for _, cert := range certs {
+		bundle.pool.AddCert(cert)
+	}
+
+	return &bundle, nil
+}
+
+// refreshLoop refreshes the bundle cached under key at its auth type's interval, until ctx is canceled or the Gateway shutdowns.
+func (m *tlsManager) refreshLoop(ctx context.Context, auth token.Auth, key string) {
+	interval, ok := getRefreshInterval(auth)
+	if !ok {
+		return
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.stopped:
+			return
+		case <-ticker.C:
+			_, _, _ = m.refreshes.Do(key, func() (any, error) {
+				return nil, m.refresh(ctx, auth, key)
+			})
+		}
+	}
+}
+
+func getCacheKey(auth token.Auth) string {
+	switch auth.Type {
+	case token.AuthTypeAWSIAM:
+		return fmt.Sprintf("%s/%s", auth.Type, auth.AWSIAM.Region)
+	case token.AuthTypePassword, token.AuthTypeGCPIAM:
+		fallthrough
+	default:
+		return string(auth.Type)
+	}
+}
+
+func getRefreshInterval(auth token.Auth) (time.Duration, bool) {
+	switch auth.Type {
+	case token.AuthTypeAWSIAM:
+		return awsCARefreshInterval, true
+	case token.AuthTypePassword, token.AuthTypeGCPIAM:
+		fallthrough
+	default:
+		return 0, false
+	}
+}
+
+func parseCACertificates(bundle []byte) ([]*x509.Certificate, error) {
+	var (
+		certs []*x509.Certificate
+		valid bool
+	)
+
+	now := time.Now()
+
+	for block, rest := pem.Decode(bundle); block != nil; block, rest = pem.Decode(rest) {
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errInvalidCA, err)
+		}
+
+		if !cert.IsCA {
+			return nil, fmt.Errorf("%w: %q is not a CA certificate", errInvalidCA, cert.Subject.CommonName)
+		}
+
+		certs = append(certs, cert)
+		valid = valid || (now.After(cert.NotBefore) && now.Before(cert.NotAfter))
+	}
+
+	if !valid {
+		return nil, fmt.Errorf("%w: no certificate inside its validity period", errInvalidCA)
+	}
+
+	return certs, nil
+}
+
+const (
+	awsCAHost         = "truststore.pki.rds.amazonaws.com"
+	awsGovCloudCAHost = "truststore.pki.us-gov-west-1.rds.amazonaws.com"
+	awsChinaCAHost    = "rds-truststore.s3.cn-north-1.amazonaws.com.cn"
+
+	awsCARefreshInterval = 24 * time.Hour
+)
+
+var errUnexpectedHTTPStatus = errors.New("unexpected HTTP status")
+
+type awsCAProvider struct {
+	client *http.Client
+}
+
+func newAWSCAProvider() *awsCAProvider {
+	return &awsCAProvider{client: &http.Client{Transport: useragent.Transport{}}}
+}
+
+// fetch returns the region's CA certificates and their version, or errCANotModified when AWS still serves version.
+func (p *awsCAProvider) fetch(ctx context.Context, auth *token.AWSIAMAuth, version string) ([]*x509.Certificate, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, awsCABundleURL(auth.Region), nil)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if version != "" {
+		req.Header.Set("If-None-Match", version)
+	}
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, "", errCANotModified
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("%w: %s", errUnexpectedHTTPStatus, resp.Status)
+	}
+
+	bundle, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, "", err
+	}
+
+	certs, err := parseCACertificates(bundle)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return certs, resp.Header.Get("ETag"), nil
+}
+
+func awsCABundleURL(region string) string {
+	var host string
+
+	switch {
+	case strings.HasPrefix(region, "us-gov-"):
+		host = awsGovCloudCAHost
+	case strings.HasPrefix(region, "cn-"):
+		host = awsChinaCAHost
+	default:
+		host = awsCAHost
+	}
+
+	return fmt.Sprintf("https://%s/%s/%s-bundle.pem", host, region, region)
+}
