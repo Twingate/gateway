@@ -4,8 +4,6 @@
 package postgres
 
 import (
-	"crypto/x509"
-
 	backendtls "gateway/internal/backend/tls"
 	"gateway/internal/config"
 	"gateway/internal/logging"
@@ -14,7 +12,7 @@ import (
 
 type Config struct {
 	passwords passwordCredentials
-	caPool    *x509.CertPool
+	caManager *caManager
 	metrics   *metrics.DBMetrics
 	logger    logging.Logger
 }
@@ -30,9 +28,14 @@ func NewConfig(
 		return nil, err
 	}
 
+	caManager, err := newCAManager(caPool, logger.System)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		passwords: newPasswordCredentials(pgCfg.Credentials),
-		caPool:    caPool,
+		caManager: caManager,
 		metrics:   dbMetrics.WithResourceType(metrics.ResourceTypePostgreSQL),
 		logger:    logger,
 	}, nil
