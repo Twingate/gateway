@@ -57,8 +57,8 @@ type tlsManager struct {
 	logger     *zap.Logger
 	cache      *lru.Cache[string, *tlsCacheEntry]
 	refreshes  singleflight.Group
-	// stopped is closed when the Gateway stops, which ends every refresh loop.
-	stopped <-chan struct{}
+	// refreshRoot parents every cached config's refresh context, so refreshing stops with the Gateway.
+	refreshRoot context.Context //nolint:containedctx // the manager's own lifetime, not a request's
 }
 
 func newTLSManager(caBundles []config.UpstreamTrustedCABundle, logger *zap.Logger) (*tlsManager, error) {
@@ -78,17 +78,18 @@ func newTLSManager(caBundles []config.UpstreamTrustedCABundle, logger *zap.Logge
 	}
 
 	return &tlsManager{
-		aws:        newAWSCAProvider(),
-		cloudSQL:   newCloudSQLCAProvider(),
-		systemPool: systemPool,
-		caPool:     caPool,
-		logger:     logger,
-		cache:      cache,
+		aws:         newAWSCAProvider(),
+		cloudSQL:    newCloudSQLCAProvider(),
+		systemPool:  systemPool,
+		caPool:      caPool,
+		logger:      logger,
+		cache:       cache,
+		refreshRoot: context.Background(),
 	}, nil
 }
 
 func (m *tlsManager) start(ctx context.Context) {
-	m.stopped = ctx.Done()
+	m.refreshRoot = ctx
 }
 
 // config returns the TLS config for connecting to the database.
@@ -152,9 +153,9 @@ func (m *tlsManager) refresh(ctx context.Context, auth token.Auth, key string) e
 		cached.cancelRefresh()
 	}
 
-	// The loop outlives the lookup that fetched the certificates, until the config is replaced or evicted.
-	refreshCtx, cancelRefresh := context.WithCancel(context.WithoutCancel(ctx))
+	refreshCtx, cancelRefresh := context.WithCancel(m.refreshRoot)
 
+	//nolint:contextcheck // the loop outlives the lookup that fetched the certificates, until the config is replaced or evicted
 	go m.refreshLoop(refreshCtx, auth, key)
 
 	m.cache.Add(key, &tlsCacheEntry{config: tlsConfig, version: version, cancelRefresh: cancelRefresh})
@@ -211,7 +212,7 @@ func (m *tlsManager) newTLSConfig(auth token.Auth, certs []*x509.Certificate, dn
 	}
 }
 
-// refreshLoop refreshes the config cached under key at its auth type's interval, until ctx is canceled or the Gateway shutdowns.
+// refreshLoop refreshes the config cached under key at its auth type's interval, until ctx is canceled.
 func (m *tlsManager) refreshLoop(ctx context.Context, auth token.Auth, key string) {
 	interval, ok := getRefreshInterval(auth)
 	if !ok {
@@ -224,8 +225,6 @@ func (m *tlsManager) refreshLoop(ctx context.Context, auth token.Auth, key strin
 	for {
 		select {
 		case <-ctx.Done():
-			return
-		case <-m.stopped:
 			return
 		case <-ticker.C:
 			_, _, _ = m.refreshes.Do(key, func() (any, error) {

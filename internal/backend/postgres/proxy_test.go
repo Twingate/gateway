@@ -56,9 +56,10 @@ func newProxyConn(conn net.Conn, upstreamAddr string, tlsMode token.TLSClientMod
 	return proxyConn
 }
 
-// newTestProxy builds a proxy that trusts the test certificate, which the fake upstreams serve,
-// both as a configured CA bundle and as the CA bundle fetched from AWS. Besides the test credential, it has an "unreadable" credential whose password
-// file does not exist.
+// newTestProxy builds a proxy that trusts the test certificate the fake upstreams serve. Password
+// auth trusts it as a configured CA bundle, and AWS IAM auth as the bundle a stub serves in place
+// of AWS. Besides the test credential, it has an "unreadable" credential whose password file does
+// not exist.
 func newTestProxy(t *testing.T) *Proxy {
 	t.Helper()
 
