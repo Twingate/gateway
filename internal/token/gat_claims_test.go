@@ -431,7 +431,7 @@ func TestAuth_Validate(t *testing.T) {
 		},
 		{
 			name: "GCP IAM",
-			auth: Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com", InstanceID: "my-instance"}},
+			auth: Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com", ProjectID: "my-project", InstanceID: "my-instance"}},
 		},
 	}
 
@@ -490,8 +490,14 @@ func TestAuth_Validate(t *testing.T) {
 			expectedErrorMessage: "invalid GCP service account \".gserviceaccount.com\"",
 		},
 		{
+			name:                 "GCP IAM without project ID",
+			auth:                 Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com", InstanceID: "my-instance"}},
+			expectedError:        jwt.ErrTokenRequiredClaimMissing,
+			expectedErrorMessage: "\"project_id\"",
+		},
+		{
 			name:                 "GCP IAM without instance ID",
-			auth:                 Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com"}},
+			auth:                 Auth{Type: AuthTypeGCPIAM, User: "db@my-project.iam", GCPIAM: &GCPIAMAuth{ImpersonateServiceAccount: "db@my-project.iam.gserviceaccount.com", ProjectID: "my-project"}},
 			expectedError:        jwt.ErrTokenRequiredClaimMissing,
 			expectedErrorMessage: "\"instance_id\"",
 		},
