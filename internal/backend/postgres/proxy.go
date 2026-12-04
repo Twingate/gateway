@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 
-	backendtls "gateway/internal/backend/tls"
 	"gateway/internal/frontend"
 	"gateway/internal/metrics"
 )
@@ -42,6 +41,8 @@ func NewProxy(config Config) *Proxy {
 }
 
 func (p *Proxy) Start(ctx context.Context, listener net.Listener) error {
+	p.config.tlsManager.start(ctx)
+
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -127,8 +128,10 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 		return err
 	}
 
+	auth := conn.GATClaims().Resource.GatewayMetadata.Auths[0]
+
 	tlsMode := conn.GATClaims().Resource.GatewayMetadata.Upstream.TLSMode
-	upstream := newUpstream(conn.GetUpstreamAddress(), backendtls.NewUpstreamTLSConfig(tlsMode, p.config.caPool))
+	upstream := newUpstream(conn.GetUpstreamAddress(), p.config.tlsManager.config(ctx, auth, tlsMode))
 
 	if cancel != nil {
 		err := upstream.forwardCancelRequest(ctx, cancel)
@@ -164,8 +167,6 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 		return err
 	}
-
-	auth := conn.GATClaims().Resource.GatewayMetadata.Auths[0]
 
 	provider, err := newCredentialProvider(conn.GetUpstreamAddress(), auth, p.config.passwords)
 	if err != nil {

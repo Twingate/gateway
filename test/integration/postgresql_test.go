@@ -6,6 +6,8 @@ package integration
 import (
 	"bytes"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -251,6 +253,29 @@ func TestPostgreSQL(t *testing.T) {
 	}
 }
 
+// rdsCABundleTransport answers a download of an RDS CA bundle with bundleFile, and hands every other
+// request to base.
+type rdsCABundleTransport struct {
+	base       http.RoundTripper
+	bundleFile string
+}
+
+func (r rdsCABundleTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host != "truststore.pki.rds.amazonaws.com" {
+		return r.base.RoundTrip(req)
+	}
+
+	bundle, err := os.ReadFile(r.bundleFile)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := httptest.NewRecorder()
+	_, _ = resp.Write(bundle)
+
+	return resp.Result(), nil
+}
+
 func TestPostgreSQL_AWSIAM(t *testing.T) {
 	const gatewayPort = 8455
 
@@ -273,6 +298,11 @@ func TestPostgreSQL_AWSIAM(t *testing.T) {
 	t.Setenv("AWS_SESSION_TOKEN", "")
 	t.Setenv("AWS_ENDPOINT_URL_STS", fmt.Sprintf("http://127.0.0.1:%d", floci.APIPort))
 
+	defaultTransport := http.DefaultTransport
+	http.DefaultTransport = rdsCABundleTransport{base: defaultTransport, bundleFile: certificateFile}
+
+	t.Cleanup(func() { http.DefaultTransport = defaultTransport })
+
 	controller := fake.NewController(network, 8080)
 
 	t.Cleanup(func() { controller.Close() })
@@ -294,8 +324,7 @@ func TestPostgreSQL_AWSIAM(t *testing.T) {
 				},
 			},
 		},
-		PostgreSQL:               &gatewayconfig.PostgreSQLConfig{},
-		UpstreamTrustedCABundles: []gatewayconfig.UpstreamTrustedCABundle{{File: certificateFile}},
+		PostgreSQL: &gatewayconfig.PostgreSQLConfig{},
 	}
 
 	logger, _ := testutil.NewObservedLogger()
