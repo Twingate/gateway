@@ -48,7 +48,7 @@ func newProxyConn(
 	proxyConn.Claims = &token.GATClaims{
 		Resource: token.Resource{
 			ID:      "resource-1",
-			Address: upstreamHost,
+			Address: "postgres.acme.int",
 			GatewayMetadata: token.GatewayMetadata{
 				Upstream: token.Upstream{Port: upstreamPort, TLSMode: tlsMode},
 				Auths:    []token.Auth{auth},
@@ -239,12 +239,13 @@ func assertRejected(t *testing.T, session *testSession, err error) {
 // loginDB is the db field of every audit line once the fake database accepts the login.
 var loginDB = map[string]any{"user": testDatabaseUser, "name": testDatabaseUser, "process_id": uint32(42)}
 
-// connAuditLine is an audit line of a test session: fields plus the user and connection ID that
-// every line of the session carries.
+// connAuditLine is an audit line of a test session: fields plus the connection fields of every line.
 func connAuditLine(message string, fields map[string]any) auditLine {
 	line := auditLine{message: message, fields: map[string]any{
-		"user":    map[string]any{"id": "", "username": "", "groups": []any{}},
-		"conn_id": "test-conn-id",
+		"conn_id":  "test-conn-id",
+		"user":     map[string]any{"id": "", "username": "", "groups": []any{}},
+		"device":   map[string]any{"id": ""},
+		"resource": map[string]any{"id": "resource-1", "type": "", "address": "postgres.acme.int"},
 	}}
 	maps.Copy(line.fields, fields)
 

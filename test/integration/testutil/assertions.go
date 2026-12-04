@@ -81,7 +81,7 @@ func AssertLogsForExecOrAttach(
 	assert.Len(t, expectedLogs, 2, "expected 2 logs for URL %s, user %v", expectedURL, expectedUser)
 
 	firstLog := expectedLogs[0]
-	assert.Equal(t, "session finished", firstLog.Message)
+	assert.Equal(t, logging.SessionLoggerName, firstLog.LoggerName)
 	assert.Equal(t, expectedUser, firstLog.ContextMap()["user"])
 
 	// Validate asciicast header and event
@@ -240,6 +240,8 @@ func AssertLogsForPostgreSQLSession(
 
 		delete(fields, "user")
 		delete(fields, "conn_id")
+		delete(fields, "device")
+		delete(fields, "resource")
 
 		auditLogs = append(auditLogs, PostgreSQLAuditLog{Message: entry.Message, Fields: fields})
 	}

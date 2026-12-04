@@ -209,6 +209,12 @@ type Device struct {
 	Location GeoIPLocation `json:"location,omitzero"`
 }
 
+func (d Device) MarshalLogObject(enc zapcore.ObjectEncoder) error {
+	enc.AddString("id", d.ID)
+
+	return nil
+}
+
 type ResourceType string
 
 const (
@@ -224,6 +230,14 @@ type Resource struct {
 	Address         string          `json:"address"`
 	Aliases         []string        `json:"aliases,omitempty"`
 	GatewayMetadata GatewayMetadata `json:"gateway_metadata"`
+}
+
+func (r Resource) MarshalLogObject(enc zapcore.ObjectEncoder) error {
+	enc.AddString("id", r.ID)
+	enc.AddString("type", string(r.Type))
+	enc.AddString("address", r.Address)
+
+	return nil
 }
 
 // ResolveUpstreamHost returns the host the Gateway forwards to for a request to host, and false

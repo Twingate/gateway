@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"gateway/internal/frontend"
+	"gateway/internal/logging"
 	"gateway/internal/metrics"
 )
 
@@ -105,10 +106,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	}()
 
 	logger := p.config.logger
-	logger.Audit = logger.Audit.With(
-		zap.Object("user", conn.GATClaims().User),
-		zap.String("conn_id", conn.GetID()),
-	)
+	logger.Audit = logger.Audit.With(logging.ConnFields(conn.GetID(), conn.GATClaims())...)
 
 	downstream := newDownstreamConn(conn)
 

@@ -16,6 +16,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zapcore"
 )
 
 func TestGATClaims_ShouldUpgradeTLS(t *testing.T) {
@@ -939,4 +940,38 @@ func TestAuth_JSONRoundTrip(t *testing.T) {
 
 		require.ErrorContains(t, err, "cannot unmarshal number")
 	})
+}
+
+func TestUser_MarshalLogObject(t *testing.T) {
+	user := User{ID: "user-1", Username: "alex@acme.int", Groups: []string{"OnCall", "Engineering"}}
+	enc := zapcore.NewMapObjectEncoder()
+
+	require.NoError(t, user.MarshalLogObject(enc))
+	assert.Equal(
+		t,
+		map[string]any{"id": "user-1", "username": "alex@acme.int", "groups": []any{"OnCall", "Engineering"}},
+		enc.Fields,
+	)
+}
+
+func TestDevice_MarshalLogObject(t *testing.T) {
+	device := Device{ID: "device-1", Location: GeoIPLocation{Country: "SG"}}
+	enc := zapcore.NewMapObjectEncoder()
+
+	require.NoError(t, device.MarshalLogObject(enc))
+	assert.Equal(t, map[string]any{"id": "device-1"}, enc.Fields)
+}
+
+func TestResource_MarshalLogObject(t *testing.T) {
+	resource := Resource{
+		ID:              "resource-1",
+		Type:            ResourceTypeSSH,
+		Address:         "ssh.acme.int",
+		Aliases:         []string{"alias.acme.int"},
+		GatewayMetadata: GatewayMetadata{Upstream: Upstream{Port: 22}},
+	}
+	enc := zapcore.NewMapObjectEncoder()
+
+	require.NoError(t, resource.MarshalLogObject(enc))
+	assert.Equal(t, map[string]any{"id": "resource-1", "type": "SSH", "address": "ssh.acme.int"}, enc.Fields)
 }

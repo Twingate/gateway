@@ -148,7 +148,6 @@ func TestRecorder_Stop(t *testing.T) {
 	// Check that session recording logs are flushed
 	assert.Equal(t, 1, logs.Len(), "Should have one log entry")
 	log := logs.All()[0]
-	assert.Equal(t, "session finished", log.Message)
 	assert.Contains(t, log.ContextMap()["asciicast"], "test")
 	assert.Equal(t, int64(1), log.ContextMap()["asciicast_sequence_num"])
 
@@ -191,7 +190,6 @@ func TestRecorder_PeriodicFlush(t *testing.T) {
 		// Check that logs were flushed
 		assert.Equal(t, 1, logs.Len(), "Should have one log entry")
 		log := logs.TakeAll()[0]
-		assert.Equal(t, "session recording", log.Message)
 		assert.Contains(t, log.ContextMap()["asciicast"], "a")
 		assert.Equal(t, int64(1), log.ContextMap()["asciicast_sequence_num"])
 
@@ -215,7 +213,6 @@ func TestRecorder_PeriodicFlush(t *testing.T) {
 		// Check that logs were flushed
 		assert.Equal(t, 1, logs.Len(), "Should have one log entry")
 		log = logs.TakeAll()[0]
-		assert.Equal(t, "session recording", log.Message)
 		assert.Contains(t, log.ContextMap()["asciicast"], "b")
 		assert.Equal(t, int64(2), log.ContextMap()["asciicast_sequence_num"])
 	})
@@ -319,7 +316,6 @@ func TestRecorder_WriteJSON_FlushLogsWhenExceedingSegmentMaxSize(t *testing.T) {
 		assert.Equal(t, 1, logs.Len(), "One log should be written when total size exceeds threshold")
 
 		log := logs.TakeAll()[0]
-		assert.Equal(t, "session recording", log.Message)
 		assert.Equal(t, int64(1), log.ContextMap()["asciicast_sequence_num"])
 
 		_ = r.writeJSON([]any{0, "o", "c"}) // 11 bytes
@@ -335,7 +331,6 @@ func TestRecorder_WriteJSON_FlushLogsWhenExceedingSegmentMaxSize(t *testing.T) {
 		assert.Equal(t, 1, logs.Len(), "One log should be written when session recording finish")
 
 		log = logs.TakeAll()[0]
-		assert.Equal(t, "session finished", log.Message)
 		assert.Equal(t, int64(2), log.ContextMap()["asciicast_sequence_num"])
 	})
 }

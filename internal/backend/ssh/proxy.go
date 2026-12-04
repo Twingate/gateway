@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"gateway/internal/frontend"
+	"gateway/internal/logging"
 )
 
 var errShuttingDown = errors.New("shutting down")
@@ -117,14 +118,11 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 		p.mu.Unlock()
 	}()
 
-	fields := []zap.Field{
-		zap.Object("user", conn.GATClaims().User),
-		zap.String("conn_id", conn.GetID()),
-	}
+	fields := logging.ConnFields(conn.GetID(), conn.GATClaims())
 	logger := p.config.logger
 	logger.Audit = logger.Audit.With(fields...)
 	// ChannelPair records shell sessions through this logger but never sees the GAT claims,
-	// so the user and conn_id have to be added here.
+	// so the connection fields have to be added here.
 	logger.Session = logger.Session.With(fields...)
 
 	upstream := upstream{

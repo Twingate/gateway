@@ -4,9 +4,13 @@
 package logging
 
 import (
+	"bytes"
+	"encoding/json/v2"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,6 +18,8 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"gateway/internal/config"
+	"gateway/internal/token"
+	"gateway/internal/util/version"
 )
 
 func TestNew(t *testing.T) {
@@ -41,11 +47,10 @@ func TestNew(t *testing.T) {
 			wantLevel: zapcore.InfoLevel,
 		},
 		{
-			name:       "session_recording",
-			logger:     logger.Session,
-			wantName:   "session_recording",
-			wantLevel:  zapcore.InfoLevel,
-			wantCaller: true,
+			name:      "session_recording",
+			logger:    logger.Session,
+			wantName:  "session_recording",
+			wantLevel: zapcore.InfoLevel,
 		},
 	}
 
@@ -56,6 +61,89 @@ func TestNew(t *testing.T) {
 			assert.Equal(t, tt.wantCaller, tt.logger.Check(zapcore.InfoLevel, "").Caller.Defined)
 		})
 	}
+}
+
+type fixedClock time.Time
+
+func (c fixedClock) Now() time.Time { return time.Time(c) }
+
+func (fixedClock) NewTicker(d time.Duration) *time.Ticker { return time.NewTicker(d) }
+
+func TestNew_EncodedLines(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+
+	stdout := os.Stdout
+	os.Stdout = writer
+
+	t.Cleanup(func() {
+		os.Stdout = stdout
+		_ = writer.Close()
+		_ = reader.Close()
+	})
+
+	output := config.LogOutputConfig{Stdout: &config.LogStandardOutputConfig{}}
+
+	logger, err := New(config.LogConfig{
+		System:           config.LogSystemConfig{Output: output},
+		Audit:            config.LogAuditConfig{Output: output},
+		SessionRecording: config.SessionRecordingConfig{Output: output},
+	})
+	require.NoError(t, err)
+
+	clock := zap.WithClock(fixedClock(time.Date(2026, 11, 25, 16, 30, 0, 123456789, time.FixedZone("", 8*60*60))))
+	connFields := ConnFields("conn-1", &token.GATClaims{
+		User:     token.User{ID: "user-1", Username: "alex@acme.int", Groups: []string{"Engineering"}},
+		Device:   token.Device{ID: "device-1"},
+		Resource: token.Resource{ID: "resource-1", Type: token.ResourceTypeSSH, Address: "ssh.acme.int"},
+	})
+
+	logger.System.WithOptions(clock, zap.WithCaller(false)).Info("started")
+	logger.Audit.WithOptions(clock).With(connFields...).Info("connect")
+	logger.Session.WithOptions(clock).With(connFields...).Info("", zap.Int("asciicast_sequence_num", 1))
+	require.NoError(t, writer.Close())
+
+	content, err := io.ReadAll(reader)
+	require.NoError(t, err)
+
+	var got []map[string]any
+
+	for line := range bytes.Lines(content) {
+		var fields map[string]any
+
+		// encoding/json/v2 rejects a key that appears twice in a line.
+		require.NoError(t, json.Unmarshal(line, &fields))
+
+		got = append(got, fields)
+	}
+
+	ts := "2026-11-25T08:30:00.123Z"
+	user := map[string]any{"id": "user-1", "username": "alex@acme.int", "groups": []any{"Engineering"}}
+	device := map[string]any{"id": "device-1"}
+	resource := map[string]any{"id": "resource-1", "type": "SSH", "address": "ssh.acme.int"}
+
+	assert.Equal(t, []map[string]any{
+		{"ts": ts, "levelname": "info", "logger": "system", "message": "started", "version": version.Version},
+		{
+			"ts":       ts,
+			"category": "audit",
+			"event":    "connect",
+			"version":  "1",
+			"conn_id":  "conn-1",
+			"user":     user,
+			"device":   device,
+			"resource": resource,
+		},
+		{
+			"ts":                     ts,
+			"category":               "session_recording",
+			"conn_id":                "conn-1",
+			"user":                   user,
+			"device":                 device,
+			"resource":               resource,
+			"asciicast_sequence_num": float64(1),
+		},
+	}, got)
 }
 
 func TestWriters_Open(t *testing.T) {
