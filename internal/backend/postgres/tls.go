@@ -51,12 +51,12 @@ type tlsManager struct {
 	aws      *awsCAProvider
 	cloudSQL *cloudSQLCAProvider
 
+	// caPool is trusted for password auth. It holds the system pool and the configured CA bundles.
+	caPool     *x509.CertPool
 	systemPool *x509.CertPool
-	// caPool is the system pool with the configured CA bundles added.
-	caPool    *x509.CertPool
-	logger    *zap.Logger
-	cache     *lru.Cache[string, *tlsCacheEntry]
-	refreshes singleflight.Group
+	logger     *zap.Logger
+	cache      *lru.Cache[string, *tlsCacheEntry]
+	refreshes  singleflight.Group
 	// stopped is closed when the Gateway stops, which ends every refresh loop.
 	stopped <-chan struct{}
 }
