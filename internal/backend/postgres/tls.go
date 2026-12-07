@@ -323,7 +323,11 @@ func newAWSCAProvider() *awsCAProvider {
 }
 
 // fetch returns the region's CA certificates and their version, or errCANotModified when AWS still serves version.
-func (p *awsCAProvider) fetch(ctx context.Context, auth *token.AWSIAMAuth, version string) ([]*x509.Certificate, string, error) {
+func (p *awsCAProvider) fetch(
+	ctx context.Context,
+	auth *token.AWSIAMAuth,
+	version string,
+) ([]*x509.Certificate, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, awsCABundleURL(auth.Region), nil)
 	if err != nil {
 		return nil, "", err

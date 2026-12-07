@@ -87,17 +87,23 @@ func SetupFlociServer(t *testing.T) *Floci {
 	hostPort, err := strconv.Atoi(strings.Trim(string(output), "'\n"))
 	require.NoError(t, err, "failed to parse floci host port")
 
-	err = wait.PollUntilContextTimeout(t.Context(), time.Second, 30*time.Second, true, func(_ context.Context) (bool, error) {
-		// #nosec G204 -- output is a container ID returned by docker
-		_, err := RunCommand(exec.Command("docker", "exec", containerID, "aws", "sts", "get-caller-identity"))
-		if err != nil {
-			t.Log("Waiting for floci to be ready...")
+	err = wait.PollUntilContextTimeout(
+		t.Context(),
+		time.Second,
+		30*time.Second,
+		true,
+		func(_ context.Context) (bool, error) {
+			// #nosec G204 -- output is a container ID returned by docker
+			_, err := RunCommand(exec.Command("docker", "exec", containerID, "aws", "sts", "get-caller-identity"))
+			if err != nil {
+				t.Log("Waiting for floci to be ready...")
 
-			return false, nil //nolint:nilerr
-		}
+				return false, nil //nolint:nilerr
+			}
 
-		return true, nil
-	})
+			return true, nil
+		},
+	)
 	require.NoError(t, err, "failed to start floci")
 
 	return &Floci{containerID: containerID, APIPort: hostPort}
@@ -153,7 +159,10 @@ func (f *Floci) SetupRDS(t *testing.T) (certificateFile string, serverPort int, 
 	require.NoError(t, err, "failed to connect to RDS instance as the master user")
 
 	// RDS takes an IAM auth token only from a role that is granted rds_iam.
-	_, err = conn.Exec(t.Context(), fmt.Sprintf("CREATE ROLE %s LOGIN; GRANT rds_iam TO %s", PostgreSQLUsername, PostgreSQLUsername))
+	_, err = conn.Exec(
+		t.Context(),
+		fmt.Sprintf("CREATE ROLE %s LOGIN; GRANT rds_iam TO %s", PostgreSQLUsername, PostgreSQLUsername),
+	)
 	require.NoError(t, err, "failed to create the IAM database role")
 	require.NoError(t, conn.Close(t.Context()))
 
@@ -187,7 +196,10 @@ func (f *Floci) SetupAssumeRole(t *testing.T, resourceID string) (roleARN, acces
 	output, err = RunCommand(exec.Command("docker", "exec", f.containerID,
 		"aws", "iam", "create-role",
 		"--role-name", flociIAMRoleName,
-		"--assume-role-policy-document", fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":%q},"Action":"sts:AssumeRole"}]}`, userARN),
+		"--assume-role-policy-document", fmt.Sprintf(
+			`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":%q},"Action":"sts:AssumeRole"}]}`,
+			userARN,
+		),
 		"--query", "Role.Arn",
 		"--output", "text",
 	))
@@ -200,7 +212,12 @@ func (f *Floci) SetupAssumeRole(t *testing.T, resourceID string) (roleARN, acces
 		"aws", "iam", "put-role-policy",
 		"--role-name", flociIAMRoleName,
 		"--policy-name", "rds-connect",
-		"--policy-document", fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"rds-db:connect","Resource":"arn:aws:rds-db:%s:*:dbuser:%s/%s"}]}`, RDSRegion, resourceID, PostgreSQLUsername),
+		"--policy-document", fmt.Sprintf(
+			`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"rds-db:connect","Resource":"arn:aws:rds-db:%s:*:dbuser:%s/%s"}]}`,
+			RDSRegion,
+			resourceID,
+			PostgreSQLUsername,
+		),
 	))
 	require.NoError(t, err, "failed to allow the IAM role to log in to RDS")
 
@@ -209,7 +226,10 @@ func (f *Floci) SetupAssumeRole(t *testing.T, resourceID string) (roleARN, acces
 		"aws", "iam", "put-user-policy",
 		"--user-name", flociIAMUserName,
 		"--policy-name", "assume-role",
-		"--policy-document", fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Resource":%q}]}`, roleARN),
+		"--policy-document", fmt.Sprintf(
+			`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Resource":%q}]}`,
+			roleARN,
+		),
 	))
 	require.NoError(t, err, "failed to allow the IAM user to assume the IAM role")
 

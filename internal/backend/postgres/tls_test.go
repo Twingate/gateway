@@ -311,7 +311,11 @@ func TestTLSManager_Get_FailedFetchIsNotStored(t *testing.T) {
 	manager.systemPool.AddCert(system[0])
 
 	for range 2 {
-		assert.True(t, manager.systemPool.Equal(manager.get(t.Context(), awsIAMAuth).RootCAs), "only the system CAs are trusted")
+		assert.True(
+			t,
+			manager.systemPool.Equal(manager.get(t.Context(), awsIAMAuth).RootCAs),
+			"only the system CAs are trusted",
+		)
 	}
 
 	assert.Equal(t, 2, server.calls())
@@ -327,7 +331,8 @@ func TestTLSManager_Get_FailedFetch_GCPIAM(t *testing.T) {
 	})
 
 	cert := systemCA.issue(t, "acme-int:db")
-	err := manager.get(t.Context(), gcpIAMAuth).VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}})
+	err := manager.get(t.Context(), gcpIAMAuth).
+		VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}})
 	require.ErrorIs(t, err, x509.UnknownAuthorityError{Cert: cert}, "no CA is trusted")
 }
 
@@ -432,7 +437,11 @@ func TestTLSManager_Refresh_ReplacesConfig(t *testing.T) {
 }
 
 func TestTLSManager_Refresh_KeepsUnchangedConfig(t *testing.T) {
-	cached := &tlsCacheEntry{config: &tls.Config{MinVersion: tls.VersionTLS13}, version: "cached", cancelRefresh: func() {}}
+	cached := &tlsCacheEntry{
+		config:        &tls.Config{MinVersion: tls.VersionTLS13},
+		version:       "cached",
+		cancelRefresh: func() {},
+	}
 
 	server := &stubCAServer{version: "cached"}
 	manager := newTestTLSManager(t, server)
@@ -979,7 +988,8 @@ func TestCloudSQLConnectionInfo_VerifyCloudSQLInstance(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := (&cloudSQLConnectionInfo{commonName: commonName, dnsNames: tt.dnsNames}).verifyCloudSQLInstance(tt.cert)
+			info := &cloudSQLConnectionInfo{commonName: commonName, dnsNames: tt.dnsNames}
+			err := info.verifyCloudSQLInstance(tt.cert)
 
 			assert.ErrorIs(t, err, tt.wantErr)
 		})
