@@ -34,15 +34,8 @@ type auditor struct {
 	session []zap.Field
 }
 
-func newAuditor(logger *zap.Logger, user, database string, processID uint32) *auditor {
-	return &auditor{
-		logger: logger,
-		session: []zap.Field{
-			zap.String("user", user),
-			zap.String("database", database),
-			zap.Uint32("process_id", processID),
-		},
-	}
+func newAuditor(logger *zap.Logger, session []zap.Field) *auditor {
+	return &auditor{logger: logger, session: session}
 }
 
 func (a *auditor) fields(extra ...zap.Field) zap.Field {

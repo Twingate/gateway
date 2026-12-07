@@ -31,8 +31,14 @@ type auditLine struct {
 	fields  map[string]any
 }
 
+var loginSession = []zap.Field{
+	zap.String("user", testDatabaseUser),
+	zap.String("database", testDatabaseUser),
+	zap.Uint32("process_id", 42),
+}
+
 func newTestAuditor(core zapcore.Core) *auditor {
-	return newAuditor(zap.New(core), testDatabaseUser, testDatabaseUser, 42)
+	return newAuditor(zap.New(core), loginSession)
 }
 
 func loginFields(fields map[string]any) map[string]any {
@@ -64,12 +70,7 @@ func TestAuditor_Fields(t *testing.T) {
 	require.NoError(t, err)
 
 	claims := &token.GATClaims{Resource: token.Resource{ID: "resource-1", Address: "postgres.acme.int"}}
-	audit := newAuditor(
-		logger.Audit.With(logging.ConnFields("test-conn-id", claims)...),
-		testDatabaseUser,
-		testDatabaseUser,
-		42,
-	)
+	audit := newAuditor(logger.Audit.With(logging.ConnFields("test-conn-id", claims)...), loginSession)
 
 	audit.onDownstreamMessage(&pgproto3.Query{String: "SELECT 1"})
 	require.NoError(t, logger.Audit.Sync())

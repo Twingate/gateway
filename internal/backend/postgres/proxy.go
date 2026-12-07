@@ -235,17 +235,22 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	sessionEnded := p.config.metrics.TrackActiveSession()
 	defer sessionEnded()
 
-	audit := newAuditor(logger.Audit, dbConn.Config.User, dbConn.Config.Database, dbConn.PID)
+	sessionFields := []zap.Field{
+		zap.String("user", dbConn.Config.User),
+		zap.String("database", dbConn.Config.Database),
+		zap.Uint32("process_id", dbConn.PID),
+	}
+	postgresFields := zap.Dict("postgresql", sessionFields...)
 
-	logger.Audit.Info("pg.connect", audit.fields())
+	logger.Audit.Info("pg.connect", postgresFields)
 
-	relay := newRelay(logger.System, downstream, dbConn, audit)
+	relay := newRelay(logger.System, downstream, dbConn, newAuditor(logger.Audit, sessionFields))
 
 	err = relay.serve(ctx)
 	if err != nil {
-		logger.Audit.Error("pg.disconnect", audit.fields(), zap.String("error", "relay_failed"))
+		logger.Audit.Error("pg.disconnect", postgresFields, zap.String("error", "relay_failed"))
 	} else {
-		logger.Audit.Info("pg.disconnect", audit.fields())
+		logger.Audit.Info("pg.disconnect", postgresFields)
 	}
 
 	return err
