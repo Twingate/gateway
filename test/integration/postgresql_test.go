@@ -253,8 +253,8 @@ func TestPostgreSQL(t *testing.T) {
 	}
 }
 
-// rdsCABundleTransport answers a download of an RDS CA bundle with bundleFile, and hands every other
-// request to base.
+// rdsCABundleTransport intercepts requests to the RDS CA truststore and serves bundleFile instead,
+// since floci signs its database certificates with its own root CA.
 type rdsCABundleTransport struct {
 	base       http.RoundTripper
 	bundleFile string
