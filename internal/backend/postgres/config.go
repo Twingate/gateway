@@ -4,19 +4,16 @@
 package postgres
 
 import (
-	"crypto/x509"
-
-	backendtls "gateway/internal/backend/tls"
 	"gateway/internal/config"
 	"gateway/internal/logging"
 	"gateway/internal/metrics"
 )
 
 type Config struct {
-	passwords passwordCredentials
-	caPool    *x509.CertPool
-	metrics   *metrics.DBMetrics
-	logger    logging.Logger
+	passwords  passwordCredentials
+	tlsManager *tlsManager
+	metrics    *metrics.DBMetrics
+	logger     logging.Logger
 }
 
 func NewConfig(
@@ -25,15 +22,15 @@ func NewConfig(
 	dbMetrics *metrics.DBMetrics,
 	logger logging.Logger,
 ) (*Config, error) {
-	caPool, err := backendtls.NewCAPool(caBundles)
+	tlsManager, err := newTLSManager(caBundles, logger.System)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Config{
-		passwords: newPasswordCredentials(pgCfg.Credentials),
-		caPool:    caPool,
-		metrics:   dbMetrics.WithResourceType(metrics.ResourceTypePostgreSQL),
-		logger:    logger,
+		passwords:  newPasswordCredentials(pgCfg.Credentials),
+		tlsManager: tlsManager,
+		metrics:    dbMetrics.WithResourceType(metrics.ResourceTypePostgreSQL),
+		logger:     logger,
 	}, nil
 }

@@ -158,7 +158,7 @@
     },
     "upstreamTrustedCABundles": {
       "type": "array",
-      "description": "CA bundles the Gateway trusts when verifying upstream TLS connections, on top of the system trust store.",
+      "description": "CA bundles the Gateway trusts when verifying upstream TLS connections, on top of the system trust store. For PostgreSQL, these bundles apply only to databases that use password authentication. For databases that use AWS IAM or Google Cloud IAM authentication, the Gateway downloads the CA certificates from the cloud provider and does not use these bundles.",
       "default": [],
       "items": {
         "type": "object",
