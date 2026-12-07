@@ -236,9 +236,6 @@ func assertRejected(t *testing.T, session *testSession, err error) {
 	testutil.AssertEOF(t, session.clientConn)
 }
 
-// loginDB is the db field of every audit line once the fake database accepts the login.
-var loginDB = map[string]any{"user": testDatabaseUser, "name": testDatabaseUser, "process_id": uint32(42)}
-
 // connAuditLine is an audit line of a test session: fields plus the connection fields of every line.
 func connAuditLine(message string, fields map[string]any) auditLine {
 	line := auditLine{message: message, fields: map[string]any{
@@ -352,11 +349,11 @@ func TestProxy_ServeConn(t *testing.T) {
 	testutil.AssertEOF(t, session.clientConn)
 
 	want := []auditLine{
-		connAuditLine("pg_connect", map[string]any{"db": loginDB}),
-		connAuditLine("pg_query", map[string]any{"db": loginDB, "sql": "SELECT 1"}),
-		connAuditLine("pg_result", map[string]any{"db": loginDB, "command": "SELECT", "row_count": int64(1)}),
-		connAuditLine("pg_completed", map[string]any{"db": loginDB}),
-		connAuditLine("pg_disconnect", map[string]any{"db": loginDB}),
+		connAuditLine("pg.connect", loginFields(nil)),
+		connAuditLine("pg.query", loginFields(map[string]any{"sql": "SELECT 1"})),
+		connAuditLine("pg.result", loginFields(map[string]any{"command": "SELECT", "row_count": int64(1)})),
+		connAuditLine("pg.ready", loginFields(nil)),
+		connAuditLine("pg.disconnect", loginFields(nil)),
 	}
 	assert.Equal(t, want, takeLines(session.auditLogs))
 }
@@ -369,11 +366,14 @@ func TestProxy_ServeConn_RelayError(t *testing.T) {
 
 	require.ErrorIs(t, waitServe(t, session.done), errFailedToReceiveDownstreamMessage)
 
-	want := []auditLine{
-		connAuditLine("pg_connect", map[string]any{"db": loginDB}),
-		connAuditLine("pg_disconnect", map[string]any{"db": loginDB, "error": "relay_failed"}),
-	}
-	assert.Equal(t, want, takeLines(session.auditLogs))
+	disconnect := connAuditLine("pg.disconnect", loginFields(nil))
+	disconnect.fields["error"] = "relay_failed"
+
+	assert.Equal(
+		t,
+		[]auditLine{connAuditLine("pg.connect", loginFields(nil)), disconnect},
+		takeLines(session.auditLogs),
+	)
 }
 
 func TestProxy_ServeConn_StartupError(t *testing.T) {
@@ -394,7 +394,7 @@ func TestProxy_ServeConn_StartupError(t *testing.T) {
 	assertRejected(t, session, err)
 	assert.Equal(
 		t,
-		[]auditLine{connAuditLine("pg_connect", map[string]any{"error": "startup_failed"})},
+		[]auditLine{connAuditLine("pg.connect", map[string]any{"error": "startup_failed"})},
 		takeLines(session.auditLogs),
 	)
 }
@@ -415,7 +415,7 @@ func TestProxy_ServeConn_ReplicationRefused(t *testing.T) {
 	assertRejected(t, session, err)
 	assert.Equal(
 		t,
-		[]auditLine{connAuditLine("pg_connect", map[string]any{"error": "replication_not_supported"})},
+		[]auditLine{connAuditLine("pg.connect", map[string]any{"error": "replication_not_supported"})},
 		takeLines(session.auditLogs),
 	)
 }
@@ -520,7 +520,7 @@ func TestProxy_ServeConn_CredentialError(t *testing.T) {
 			assertRejected(t, session, err)
 			assert.Equal(
 				t,
-				[]auditLine{connAuditLine("pg_connect", map[string]any{"error": "credential_failed"})},
+				[]auditLine{connAuditLine("pg.connect", map[string]any{"error": "credential_failed"})},
 				takeLines(session.auditLogs),
 			)
 		})
@@ -535,7 +535,7 @@ func TestProxy_ServeConn_UpstreamUnreachable(t *testing.T) {
 	assertRejected(t, session, errFailedToConnectUpstream)
 	assert.Equal(
 		t,
-		[]auditLine{connAuditLine("pg_connect", map[string]any{"error": "unreachable_upstream"})},
+		[]auditLine{connAuditLine("pg.connect", map[string]any{"error": "unreachable_upstream"})},
 		takeLines(session.auditLogs),
 	)
 }
@@ -600,13 +600,13 @@ func TestProxy_ServeConn_AuthenticationRefused(t *testing.T) {
 	assertRejected(t, session, err)
 	assert.Equal(
 		t,
-		[]auditLine{connAuditLine("pg_connect", map[string]any{"error": "login_rejected"})},
+		[]auditLine{connAuditLine("pg.connect", map[string]any{"error": "login_rejected"})},
 		takeLines(session.auditLogs),
 	)
 }
 
 func TestProxy_ServeConn_Cancel(t *testing.T) {
-	db := map[string]any{"process_id": uint32(42)}
+	postgresql := map[string]any{"process_id": uint32(42)}
 
 	tests := []struct {
 		name    string
@@ -616,13 +616,13 @@ func TestProxy_ServeConn_Cancel(t *testing.T) {
 	}{
 		{
 			name: "upstream closes the connection",
-			want: connAuditLine("pg_cancel", map[string]any{"db": db}),
+			want: connAuditLine("pg.cancel", map[string]any{"postgresql": postgresql}),
 		},
 		{
 			name:    "upstream resets the connection",
 			reset:   true,
 			wantErr: errFailedToSendCancelRequest,
-			want:    connAuditLine("pg_cancel", map[string]any{"db": db, "error": "cancel_failed"}),
+			want:    connAuditLine("pg.cancel", map[string]any{"postgresql": postgresql, "error": "cancel_failed"}),
 		},
 	}
 
@@ -667,8 +667,8 @@ func TestProxy_ServeConn_CancelUpstreamUnreachable(t *testing.T) {
 	testutil.AssertEOF(t, session.clientConn)
 
 	want := connAuditLine(
-		"pg_cancel",
-		map[string]any{"db": map[string]any{"process_id": uint32(42)}, "error": "unreachable_upstream"},
+		"pg.cancel",
+		map[string]any{"postgresql": map[string]any{"process_id": uint32(42)}, "error": "unreachable_upstream"},
 	)
 	assert.Equal(t, []auditLine{want}, takeLines(session.auditLogs))
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	gatewayconfig "gateway/internal/config"
 	"gateway/internal/proxy"
@@ -120,20 +121,18 @@ func TestPostgreSQL(t *testing.T) {
 			t.Cleanup(func() { _ = conn.Close(t.Context()) })
 
 			expectedDatabase := map[string]any{
-				"db": map[string]any{
-					"user":       testutil.PostgreSQLUsername,
-					"name":       testutil.PostgreSQLDatabase,
-					"process_id": conn.PgConn().PID(),
-				},
+				"user":       testutil.PostgreSQLUsername,
+				"database":   testutil.PostgreSQLDatabase,
+				"process_id": conn.PgConn().PID(),
 			}
-			dbField := zap.Dict("db",
+			postgresqlField := zap.Dict("postgresql",
 				zap.String("user", testutil.PostgreSQLUsername),
-				zap.String("name", testutil.PostgreSQLDatabase),
+				zap.String("database", testutil.PostgreSQLDatabase),
 				zap.Uint32("process_id", conn.PgConn().PID()),
 			)
 
 			require.Eventually(t, func() bool {
-				return logs.FilterMessage("pg_connect").FilterField(dbField).Len() == 1
+				return logs.FilterMessage("pg.connect").FilterField(postgresqlField).Len() == 1
 			}, 5*time.Second, 10*time.Millisecond)
 
 			t.Run("single statement query", func(t *testing.T) {
@@ -163,19 +162,19 @@ func TestPostgreSQL(t *testing.T) {
 					expectedUser,
 					expectedDatabase,
 					[]testutil.PostgreSQLAuditLog{
-						{Message: "pg_parse", Fields: map[string]any{"statement_name": statementName, "sql": query}},
-						{Message: "pg_completed", Fields: map[string]any{}},
+						{Message: "pg.parse", Fields: map[string]any{"statement_name": statementName, "sql": query}},
+						{Message: "pg.ready", Fields: map[string]any{}},
 						{
-							Message: "pg_bind",
+							Message: "pg.bind",
 							Fields: map[string]any{
 								"statement_name": statementName,
 								"portal_name":    "",
 								"parameters":     []any{},
 							},
 						},
-						{Message: "pg_execute", Fields: map[string]any{"portal_name": "", "max_rows": uint32(0)}},
-						{Message: "pg_result", Fields: map[string]any{"command": "SELECT", "row_count": int64(1)}},
-						{Message: "pg_completed", Fields: map[string]any{}},
+						{Message: "pg.execute", Fields: map[string]any{"portal_name": "", "max_rows": uint32(0)}},
+						{Message: "pg.result", Fields: map[string]any{"command": "SELECT", "row_count": int64(1)}},
+						{Message: "pg.ready", Fields: map[string]any{}},
 					},
 				)
 			})
@@ -194,11 +193,11 @@ func TestPostgreSQL(t *testing.T) {
 					expectedUser,
 					expectedDatabase,
 					[]testutil.PostgreSQLAuditLog{
-						{Message: "pg_query", Fields: map[string]any{"sql": query}},
-						{Message: "pg_result", Fields: map[string]any{"command": "BEGIN"}},
-						{Message: "pg_result", Fields: map[string]any{"command": "SELECT", "row_count": int64(1)}},
-						{Message: "pg_result", Fields: map[string]any{"command": "COMMIT"}},
-						{Message: "pg_completed", Fields: map[string]any{}},
+						{Message: "pg.query", Fields: map[string]any{"sql": query}},
+						{Message: "pg.result", Fields: map[string]any{"command": "BEGIN"}},
+						{Message: "pg.result", Fields: map[string]any{"command": "SELECT", "row_count": int64(1)}},
+						{Message: "pg.result", Fields: map[string]any{"command": "COMMIT"}},
+						{Message: "pg.ready", Fields: map[string]any{}},
 					},
 				)
 			})
@@ -227,17 +226,17 @@ func TestPostgreSQL(t *testing.T) {
 					expectedDatabase,
 					[]testutil.PostgreSQLAuditLog{
 						{
-							Message: "pg_query",
+							Message: "pg.query",
 							Fields:  map[string]any{"sql": "CREATE TEMPORARY TABLE items (id int, name text)"},
 						},
-						{Message: "pg_result", Fields: map[string]any{"command": "CREATE TABLE"}},
-						{Message: "pg_completed", Fields: map[string]any{}},
-						{Message: "pg_query", Fields: map[string]any{"sql": "COPY items FROM STDIN"}},
-						{Message: "pg_result", Fields: map[string]any{"command": "COPY", "row_count": int64(2)}},
-						{Message: "pg_completed", Fields: map[string]any{}},
-						{Message: "pg_query", Fields: map[string]any{"sql": "COPY items TO STDOUT"}},
-						{Message: "pg_result", Fields: map[string]any{"command": "COPY", "row_count": int64(2)}},
-						{Message: "pg_completed", Fields: map[string]any{}},
+						{Message: "pg.result", Fields: map[string]any{"command": "CREATE TABLE"}},
+						{Message: "pg.ready", Fields: map[string]any{}},
+						{Message: "pg.query", Fields: map[string]any{"sql": "COPY items FROM STDIN"}},
+						{Message: "pg.result", Fields: map[string]any{"command": "COPY", "row_count": int64(2)}},
+						{Message: "pg.ready", Fields: map[string]any{}},
+						{Message: "pg.query", Fields: map[string]any{"sql": "COPY items TO STDOUT"}},
+						{Message: "pg.result", Fields: map[string]any{"command": "COPY", "row_count": int64(2)}},
+						{Message: "pg.ready", Fields: map[string]any{}},
 					},
 				)
 			})
@@ -255,9 +254,11 @@ func TestPostgreSQL(t *testing.T) {
 
 				// PostgreSQL ignores a cancel that reaches an idle backend, so wait until the Gateway relays the query.
 				require.Eventually(t, func() bool {
-					relayed := logs.FilterMessage("pg_query").FilterField(zap.String("sql", query))
+					return logs.FilterMessage("pg.query").Filter(func(entry observer.LoggedEntry) bool {
+						postgresql, _ := entry.ContextMap()["postgresql"].(map[string]any)
 
-					return relayed.FilterField(dbField).Len() == 1
+						return postgresql["sql"] == query && postgresql["process_id"] == conn.PgConn().PID()
+					}).Len() == 1
 				}, 5*time.Second, 10*time.Millisecond)
 
 				require.NoError(t, conn.PgConn().CancelRequest(t.Context()))
@@ -280,9 +281,9 @@ func TestPostgreSQL(t *testing.T) {
 					expectedUser,
 					expectedDatabase,
 					[]testutil.PostgreSQLAuditLog{
-						{Message: "pg_query", Fields: map[string]any{"sql": query}},
-						{Message: "pg_result", Fields: map[string]any{"error_code": "57014"}},
-						{Message: "pg_completed", Fields: map[string]any{}},
+						{Message: "pg.query", Fields: map[string]any{"sql": query}},
+						{Message: "pg.result", Fields: map[string]any{"error_code": "57014"}},
+						{Message: "pg.ready", Fields: map[string]any{}},
 					},
 				)
 				testutil.AssertLogsForPostgreSQLCancel(t, entries, expectedUser, conn.PgConn().PID())
@@ -291,7 +292,7 @@ func TestPostgreSQL(t *testing.T) {
 			require.NoError(t, conn.Close(t.Context()))
 
 			require.Eventually(t, func() bool {
-				return logs.FilterMessage("pg_disconnect").FilterField(dbField).Len() == 1
+				return logs.FilterMessage("pg.disconnect").FilterField(postgresqlField).Len() == 1
 			}, 5*time.Second, 10*time.Millisecond)
 		})
 	}

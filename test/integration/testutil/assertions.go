@@ -5,7 +5,9 @@ package testutil
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -226,24 +228,24 @@ func AssertLogsForPostgreSQLSession(
 		fields := entry.ContextMap()
 
 		// Only the logs of a relayed session name the database.
-		db, ok := fields["db"].(map[string]any)
-		if entry.LoggerName != logging.AuditLoggerName || !ok || db["name"] == nil {
+		postgresqlFields, ok := fields["postgresql"].(map[string]any)
+		if entry.LoggerName != logging.AuditLoggerName || !ok || postgresqlFields["database"] == nil {
 			continue
 		}
 
 		assert.Equal(t, expectedUser, fields["user"])
+		assert.ElementsMatch(
+			t,
+			[]string{"conn_id", "user", "device", "resource", "postgresql"},
+			slices.Collect(maps.Keys(fields)),
+		)
 
 		for key, value := range expectedDatabase {
-			assert.Equal(t, value, fields[key], "%s mismatch", key)
-			delete(fields, key)
+			assert.Equal(t, value, postgresqlFields[key], "%s mismatch", key)
+			delete(postgresqlFields, key)
 		}
 
-		delete(fields, "user")
-		delete(fields, "conn_id")
-		delete(fields, "device")
-		delete(fields, "resource")
-
-		auditLogs = append(auditLogs, PostgreSQLAuditLog{Message: entry.Message, Fields: fields})
+		auditLogs = append(auditLogs, PostgreSQLAuditLog{Message: entry.Message, Fields: postgresqlFields})
 	}
 
 	assert.Equal(t, expectedLogs, auditLogs)
@@ -260,14 +262,14 @@ func AssertLogsForPostgreSQLCancel(
 	cancelLogs := []observer.LoggedEntry{}
 
 	for _, entry := range entries {
-		if entry.LoggerName == logging.AuditLoggerName && entry.Message == "pg_cancel" {
+		if entry.LoggerName == logging.AuditLoggerName && entry.Message == "pg.cancel" {
 			cancelLogs = append(cancelLogs, entry)
 		}
 	}
 
 	require.Len(t, cancelLogs, 1)
 	assert.Equal(t, expectedUser, cancelLogs[0].ContextMap()["user"])
-	assert.Equal(t, map[string]any{"process_id": expectedProcessID}, cancelLogs[0].ContextMap()["db"])
+	assert.Equal(t, map[string]any{"process_id": expectedProcessID}, cancelLogs[0].ContextMap()["postgresql"])
 }
 
 func matchesExpected(actual, expected map[string]any) bool {
