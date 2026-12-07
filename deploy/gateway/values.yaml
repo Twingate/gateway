@@ -92,6 +92,10 @@ log:
 
 # CA bundles the Gateway trusts when verifying upstream TLS connections, on top of the
 # system trust store. Each entry is either an existing ConfigMap or an inline PEM bundle.
+#
+# For PostgreSQL, these bundles apply only to databases that use password authentication.
+# For databases that use AWS IAM or Google Cloud IAM authentication, the Gateway downloads
+# the CA certificates from the cloud provider and does not use these bundles.
 upstreamTrustedCABundles: []
   # - configMapName: "corp-root-ca"
   #   # Optional, defaults to `ca.crt`.

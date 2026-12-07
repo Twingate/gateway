@@ -61,7 +61,7 @@ func NewUpstreamTLSConfig(mode token.TLSClientMode, rootCAs *x509.CertPool) *cry
 		return &cryptotls.Config{
 			MinVersion:         cryptotls.VersionTLS13,
 			InsecureSkipVerify: true, // #nosec G402 -- The certificate chain is verified in VerifyConnection
-			VerifyConnection:   verifyCertificateChain(rootCAs),
+			VerifyConnection:   VerifyCertificateChain(rootCAs),
 		}
 	case token.TLSClientModeVerifyFull:
 		fallthrough
@@ -73,9 +73,9 @@ func NewUpstreamTLSConfig(mode token.TLSClientMode, rootCAs *x509.CertPool) *cry
 	}
 }
 
-// verifyCertificateChain returns a VerifyConnection callback that verifies the peer's certificate
+// VerifyCertificateChain returns a VerifyConnection callback that verifies the peer's certificate
 // chain against rootCAs without checking the hostname.
-func verifyCertificateChain(rootCAs *x509.CertPool) func(cryptotls.ConnectionState) error {
+func VerifyCertificateChain(rootCAs *x509.CertPool) func(cryptotls.ConnectionState) error {
 	return func(cs cryptotls.ConnectionState) error {
 		if len(cs.PeerCertificates) == 0 {
 			return errNoPeerCertificate

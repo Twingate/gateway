@@ -1,6 +1,7 @@
 // Copyright (c) Twingate Inc.
 // SPDX-License-Identifier: MPL-2.0
 
+//nolint:tagliatelle // GAT wire format from the controller uses snake_case
 package token
 
 import (
@@ -38,7 +39,6 @@ var (
 	errInvalidPort           = errors.New("invalid port")
 	errInvalidTLSMode        = errors.New("invalid TLS mode")
 	errInvalidAuthType       = errors.New("invalid auth type")
-	errUnverifiedIAMUpstream = errors.New("IAM auth requires upstream TLS mode VERIFY_FULL or VERIFY_CA")
 	errInvalidServiceAccount = errors.New("invalid GCP service account")
 	errUnsupportedTLS        = errors.New("downstream TLS is not supported")
 )
@@ -223,7 +223,7 @@ type Resource struct {
 	Type            ResourceType    `json:"type"`
 	Address         string          `json:"address"`
 	Aliases         []string        `json:"aliases,omitempty"`
-	GatewayMetadata GatewayMetadata `json:"gateway_metadata"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	GatewayMetadata GatewayMetadata `json:"gateway_metadata"`
 }
 
 // ResolveUpstreamHost returns the host the Gateway forwards to for a request to host, and false
@@ -277,7 +277,7 @@ func matchResourceAliases(aliases []string, host string) bool {
 type GatewayMetadata struct {
 	Downstream            Downstream        `json:"downstream"`
 	Upstream              Upstream          `json:"upstream"`
-	RequestHeaderRewrites map[string]string `json:"request_header_rewrites,omitempty"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	RequestHeaderRewrites map[string]string `json:"request_header_rewrites,omitempty"`
 	Auths                 []Auth            `json:"auths,omitempty"`
 }
 
@@ -286,7 +286,7 @@ type Downstream struct {
 	// Port is the port that the protocol client connects to.
 	Port int `json:"port"`
 	// TLSMode is how the Gateway, as the TLS server, secures the connection from the protocol client.
-	TLSMode TLSServerMode `json:"tls_mode"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	TLSMode TLSServerMode `json:"tls_mode"`
 }
 
 type TLSServerMode string
@@ -305,7 +305,7 @@ type Upstream struct {
 	// Port is the port on the upstream resource that the Gateway forwards the connection to.
 	Port int `json:"port"`
 	// TLSMode is how the Gateway, as the TLS client, secures the connection to the upstream resource.
-	TLSMode TLSClientMode `json:"tls_mode"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	TLSMode TLSClientMode `json:"tls_mode"`
 }
 
 type TLSClientMode string
@@ -340,14 +340,14 @@ const (
 )
 
 // validateAuths checks that the GAT carries at least one authentication method for the upstream
-// database, and that each one is valid for the upstream TLS mode.
+// database, and that each one is valid.
 func (m GatewayMetadata) validateAuths() error {
 	if len(m.Auths) == 0 {
 		return fmt.Errorf("%w \"%s\"", jwt.ErrTokenRequiredClaimMissing, "resource.gateway_metadata.auths")
 	}
 
 	for i, auth := range m.Auths {
-		if err := auth.Validate(m.Upstream.TLSMode); err != nil {
+		if err := auth.Validate(); err != nil {
 			return fmt.Errorf("resource.gateway_metadata.auths[%d]: %w", i, err)
 		}
 	}
@@ -373,13 +373,17 @@ type AWSIAMAuth struct {
 	// Region signs the RDS auth token.
 	Region string `json:"region"`
 	// AssumeRoleARN is the role the Gateway assumes before signing the RDS auth token.
-	AssumeRoleARN string `json:"assume_role_arn,omitempty"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	AssumeRoleARN string `json:"assume_role_arn,omitempty"`
 }
 
 type GCPIAMAuth struct {
 	// ImpersonateServiceAccount is the service account the Gateway impersonates before fetching the
 	// Cloud SQL token.
-	ImpersonateServiceAccount string `json:"impersonate_service_account"` //nolint:tagliatelle // GAT wire format from the controller uses snake_case
+	ImpersonateServiceAccount string `json:"impersonate_service_account"`
+	// ProjectID is the project ID of the Cloud SQL instance.
+	ProjectID string `json:"project_id"`
+	// InstanceID is the name of the Cloud SQL instance.
+	InstanceID string `json:"instance_id"`
 }
 
 func (a Auth) MarshalJSON() ([]byte, error) {
@@ -418,7 +422,7 @@ func (a *Auth) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (a Auth) Validate(upstreamTLSMode TLSClientMode) error {
+func (a Auth) Validate() error {
 	if a.User == "" {
 		return fmt.Errorf("%w \"user\"", jwt.ErrTokenRequiredClaimMissing)
 	}
@@ -435,7 +439,7 @@ func (a Auth) Validate(upstreamTLSMode TLSClientMode) error {
 			return fmt.Errorf("%w \"region\"", jwt.ErrTokenRequiredClaimMissing)
 		}
 
-		return validateIAMUpstreamTLSMode(upstreamTLSMode)
+		return nil
 	case AuthTypeGCPIAM:
 		if a.GCPIAM.ImpersonateServiceAccount == "" {
 			return fmt.Errorf("%w \"impersonate_service_account\"", jwt.ErrTokenRequiredClaimMissing)
@@ -450,24 +454,18 @@ func (a Auth) Validate(upstreamTLSMode TLSClientMode) error {
 			)
 		}
 
-		return validateIAMUpstreamTLSMode(upstreamTLSMode)
+		if a.GCPIAM.ProjectID == "" {
+			return fmt.Errorf("%w \"project_id\"", jwt.ErrTokenRequiredClaimMissing)
+		}
+
+		if a.GCPIAM.InstanceID == "" {
+			return fmt.Errorf("%w \"instance_id\"", jwt.ErrTokenRequiredClaimMissing)
+		}
+
+		return nil
 	}
 
 	return fmt.Errorf("%w: %w %q", jwt.ErrTokenInvalidClaims, errInvalidAuthType, a.Type)
-}
-
-func validateIAMUpstreamTLSMode(mode TLSClientMode) error {
-	if mode != TLSClientModeVerifyFull && mode != TLSClientModeVerifyCA {
-		return fmt.Errorf(
-			"%w: %w %q: %q",
-			jwt.ErrTokenInvalidClaims,
-			errUnverifiedIAMUpstream,
-			"resource.gateway_metadata.upstream.tls_mode",
-			mode,
-		)
-	}
-
-	return nil
 }
 
 // PublicKey is a wrapper for ecdsa.PublicKey that adds support for JSON
