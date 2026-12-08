@@ -24,7 +24,8 @@ const (
 	AuditLoggerName   = "audit"
 	SessionLoggerName = "session_recording"
 
-	schemaVersion = "1"
+	auditLogSchemaVersion         = "1"
+	sessionRecordingSchemaVersion = "1"
 )
 
 type Logger struct {
@@ -59,7 +60,7 @@ func New(cfg config.LogConfig) (Logger, error) {
 		cfg.Audit.Output,
 		zapcore.InfoLevel,
 		auditEncoderConfig(),
-		zap.String("version", schemaVersion),
+		zap.String("version", auditLogSchemaVersion),
 	)
 	if err != nil {
 		_ = logger.Close()
@@ -72,6 +73,7 @@ func New(cfg config.LogConfig) (Logger, error) {
 		cfg.SessionRecording.Output,
 		zapcore.InfoLevel,
 		sessionEncoderConfig(),
+		zap.String("version", sessionRecordingSchemaVersion),
 	)
 	if err != nil {
 		_ = logger.Close()

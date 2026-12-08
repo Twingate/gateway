@@ -137,6 +137,7 @@ func TestNew_EncodedLines(t *testing.T) {
 		{
 			"ts":                     ts,
 			"category":               "session_recording",
+			"version":                "1",
 			"conn_id":                "conn-1",
 			"user":                   user,
 			"device":                 device,
