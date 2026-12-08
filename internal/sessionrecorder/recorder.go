@@ -255,6 +255,7 @@ func (r *asciicastRecorder) flush(isFinal bool) {
 	r.config.logger.Info("",
 		zap.String("asciicast", strings.Join(append([]string{r.header}, r.recordedLines...), "\n")),
 		zap.Int("asciicast_sequence_num", r.flushCount),
+		zap.Bool("asciicast_final", isFinal),
 	)
 
 	r.recordedLines = r.recordedLines[:0]

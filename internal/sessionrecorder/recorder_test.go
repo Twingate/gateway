@@ -317,6 +317,7 @@ func TestRecorder_WriteJSON_FlushLogsWhenExceedingSegmentMaxSize(t *testing.T) {
 
 		log := logs.TakeAll()[0]
 		assert.Equal(t, int64(1), log.ContextMap()["asciicast_sequence_num"])
+		assert.Equal(t, false, log.ContextMap()["asciicast_final"])
 
 		_ = r.writeJSON([]any{0, "o", "c"}) // 11 bytes
 
@@ -332,6 +333,7 @@ func TestRecorder_WriteJSON_FlushLogsWhenExceedingSegmentMaxSize(t *testing.T) {
 
 		log = logs.TakeAll()[0]
 		assert.Equal(t, int64(2), log.ContextMap()["asciicast_sequence_num"])
+		assert.Equal(t, true, log.ContextMap()["asciicast_final"])
 	})
 }
 
