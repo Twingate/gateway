@@ -251,15 +251,8 @@ func (r *asciicastRecorder) flush(isFinal bool) {
 		return
 	}
 
-	var message string
-	if isFinal {
-		message = "session finished"
-	} else {
-		message = "session recording"
-	}
-
 	r.flushCount++
-	r.config.logger.Info(message,
+	r.config.logger.Info("",
 		zap.String("asciicast", strings.Join(append([]string{r.header}, r.recordedLines...), "\n")),
 		zap.Int("asciicast_sequence_num", r.flushCount),
 	)
