@@ -54,7 +54,10 @@ type SSHUser struct {
 	client *fake.Client
 }
 
-func NewSSHUser(user *token.User, gatewayAddress, sshServerAddress, controllerURL, knownHostsFile string) (*SSHUser, error) {
+func NewSSHUser(
+	user *token.User,
+	gatewayAddress, sshServerAddress, controllerURL, knownHostsFile string,
+) (*SSHUser, error) {
 	client := fake.NewClient(
 		user,
 		token.GeoIPLocation{},
@@ -88,7 +91,13 @@ type WebAppUser struct {
 	client *fake.Client
 }
 
-func NewWebAppUser(user *token.User, geoIPLocation token.GeoIPLocation, gatewayAddress, upstreamAddress, controllerURL string, requestHeaderRewrites map[string]string, opts ...fake.Option) *WebAppUser {
+func NewWebAppUser(
+	user *token.User,
+	geoIPLocation token.GeoIPLocation,
+	gatewayAddress, upstreamAddress, controllerURL string,
+	requestHeaderRewrites map[string]string,
+	opts ...fake.Option,
+) *WebAppUser {
 	client := fake.NewClient(
 		user,
 		geoIPLocation,
@@ -117,7 +126,12 @@ type PostgreSQLUser struct {
 	client  *fake.Client
 }
 
-func NewPostgreSQLUser(user *token.User, gatewayAddress, upstreamAddress, controllerURL string, auths []token.Auth, opts ...fake.Option) *PostgreSQLUser {
+func NewPostgreSQLUser(
+	user *token.User,
+	gatewayAddress, upstreamAddress, controllerURL string,
+	auths []token.Auth,
+	opts ...fake.Option,
+) *PostgreSQLUser {
 	client := fake.NewClient(
 		user,
 		token.GeoIPLocation{},

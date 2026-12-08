@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	gatewayconfig "gateway/internal/config"
 	"gateway/internal/proxy"
@@ -95,7 +98,11 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			user := testutil.NewPostgreSQLUser(
-				&token.User{ID: "user-postgresql-1", Username: "alex@acme.com", Groups: []string{"OnCall", "Engineering"}},
+				&token.User{
+					ID:       "user-postgresql-1",
+					Username: "alex@acme.com",
+					Groups:   []string{"OnCall", "Engineering"},
+				},
 				gatewayAddress,
 				fmt.Sprintf("127.0.0.1:%d", serverPort),
 				controllerURL,
@@ -105,26 +112,27 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 
 			t.Cleanup(func() { user.Close() })
 
-			conn, err := pgx.Connect(t.Context(), fmt.Sprintf("postgres://client:unused@%s/%s", user.Address, testutil.PostgreSQLDatabase))
+			conn, err := pgx.Connect(
+				t.Context(),
+				fmt.Sprintf("postgres://client:unused@%s/%s", user.Address, testutil.PostgreSQLDatabase),
+			)
 			require.NoError(t, err, "failed to connect to PostgreSQL through the Gateway")
 
 			t.Cleanup(func() { _ = conn.Close(t.Context()) })
 
-			expectedDatabase := map[string]any{
-				"db": map[string]any{
-					"user":       testutil.PostgreSQLUsername,
-					"name":       testutil.PostgreSQLDatabase,
-					"process_id": conn.PgConn().PID(),
-				},
+			expectedSessionFields := map[string]any{
+				"user":       testutil.PostgreSQLUsername,
+				"database":   testutil.PostgreSQLDatabase,
+				"process_id": conn.PgConn().PID(),
 			}
-			dbField := zap.Dict("db",
+			postgresqlFields := zap.Dict("postgresql",
 				zap.String("user", testutil.PostgreSQLUsername),
-				zap.String("name", testutil.PostgreSQLDatabase),
+				zap.String("database", testutil.PostgreSQLDatabase),
 				zap.Uint32("process_id", conn.PgConn().PID()),
 			)
 
 			require.Eventually(t, func() bool {
-				return logs.FilterMessage("pg_connect").FilterField(dbField).Len() == 1
+				return logs.FilterMessage("pg.connect").FilterField(postgresqlFields).Len() == 1
 			}, 5*time.Second, 10*time.Millisecond)
 
 			t.Run("single statement query", func(t *testing.T) {
@@ -148,14 +156,27 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 				assert.Equal(t, testutil.PostgreSQLDatabase, currentDatabase)
 				assert.Equal(t, tt.tlsMode != token.TLSClientModeNone, ssl)
 
-				testutil.AssertLogsForPostgreSQLSession(t, logs.All()[seen:], expectedUser, expectedDatabase, []testutil.PostgreSQLAuditLog{
-					{Message: "pg_parse", Fields: map[string]any{"statement_name": statementName, "sql": query}},
-					{Message: "pg_completed", Fields: map[string]any{}},
-					{Message: "pg_bind", Fields: map[string]any{"statement_name": statementName, "portal_name": "", "parameters": []any{}}},
-					{Message: "pg_execute", Fields: map[string]any{"portal_name": "", "max_rows": uint32(0)}},
-					{Message: "pg_result", Fields: map[string]any{"command": "SELECT", "row_count": int64(1)}},
-					{Message: "pg_completed", Fields: map[string]any{}},
-				})
+				testutil.AssertLogsForPostgreSQLSession(
+					t,
+					logs.All()[seen:],
+					expectedUser,
+					expectedSessionFields,
+					[]testutil.PostgreSQLAuditLog{
+						{Message: "pg.parse", Fields: map[string]any{"statement_name": statementName, "sql": query}},
+						{Message: "pg.ready", Fields: map[string]any{}},
+						{
+							Message: "pg.bind",
+							Fields: map[string]any{
+								"statement_name": statementName,
+								"portal_name":    "",
+								"parameters":     []any{},
+							},
+						},
+						{Message: "pg.execute", Fields: map[string]any{"portal_name": "", "max_rows": uint32(0)}},
+						{Message: "pg.result", Fields: map[string]any{"command": "SELECT", "row_count": int64(1)}},
+						{Message: "pg.ready", Fields: map[string]any{}},
+					},
+				)
 			})
 
 			t.Run("multiple statements query", func(t *testing.T) {
@@ -166,13 +187,19 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 				_, err := conn.Exec(t.Context(), query)
 				require.NoError(t, err)
 
-				testutil.AssertLogsForPostgreSQLSession(t, logs.All()[seen:], expectedUser, expectedDatabase, []testutil.PostgreSQLAuditLog{
-					{Message: "pg_query", Fields: map[string]any{"sql": query}},
-					{Message: "pg_result", Fields: map[string]any{"command": "BEGIN"}},
-					{Message: "pg_result", Fields: map[string]any{"command": "SELECT", "row_count": int64(1)}},
-					{Message: "pg_result", Fields: map[string]any{"command": "COMMIT"}},
-					{Message: "pg_completed", Fields: map[string]any{}},
-				})
+				testutil.AssertLogsForPostgreSQLSession(
+					t,
+					logs.All()[seen:],
+					expectedUser,
+					expectedSessionFields,
+					[]testutil.PostgreSQLAuditLog{
+						{Message: "pg.query", Fields: map[string]any{"sql": query}},
+						{Message: "pg.result", Fields: map[string]any{"command": "BEGIN"}},
+						{Message: "pg.result", Fields: map[string]any{"command": "SELECT", "row_count": int64(1)}},
+						{Message: "pg.result", Fields: map[string]any{"command": "COMMIT"}},
+						{Message: "pg.ready", Fields: map[string]any{}},
+					},
+				)
 			})
 
 			t.Run("copy", func(t *testing.T) {
@@ -181,7 +208,8 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 				_, err := conn.Exec(t.Context(), "CREATE TEMPORARY TABLE items (id int, name text)")
 				require.NoError(t, err)
 
-				copied, err := conn.PgConn().CopyFrom(t.Context(), strings.NewReader("1\tone\n2\ttwo\n"), "COPY items FROM STDIN")
+				copied, err := conn.PgConn().
+					CopyFrom(t.Context(), strings.NewReader("1\tone\n2\ttwo\n"), "COPY items FROM STDIN")
 				require.NoError(t, err)
 				assert.EqualValues(t, 2, copied.RowsAffected())
 
@@ -191,17 +219,26 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 				require.NoError(t, err)
 				assert.Equal(t, "1\tone\n2\ttwo\n", out.String())
 
-				testutil.AssertLogsForPostgreSQLSession(t, logs.All()[seen:], expectedUser, expectedDatabase, []testutil.PostgreSQLAuditLog{
-					{Message: "pg_query", Fields: map[string]any{"sql": "CREATE TEMPORARY TABLE items (id int, name text)"}},
-					{Message: "pg_result", Fields: map[string]any{"command": "CREATE TABLE"}},
-					{Message: "pg_completed", Fields: map[string]any{}},
-					{Message: "pg_query", Fields: map[string]any{"sql": "COPY items FROM STDIN"}},
-					{Message: "pg_result", Fields: map[string]any{"command": "COPY", "row_count": int64(2)}},
-					{Message: "pg_completed", Fields: map[string]any{}},
-					{Message: "pg_query", Fields: map[string]any{"sql": "COPY items TO STDOUT"}},
-					{Message: "pg_result", Fields: map[string]any{"command": "COPY", "row_count": int64(2)}},
-					{Message: "pg_completed", Fields: map[string]any{}},
-				})
+				testutil.AssertLogsForPostgreSQLSession(
+					t,
+					logs.All()[seen:],
+					expectedUser,
+					expectedSessionFields,
+					[]testutil.PostgreSQLAuditLog{
+						{
+							Message: "pg.query",
+							Fields:  map[string]any{"sql": "CREATE TEMPORARY TABLE items (id int, name text)"},
+						},
+						{Message: "pg.result", Fields: map[string]any{"command": "CREATE TABLE"}},
+						{Message: "pg.ready", Fields: map[string]any{}},
+						{Message: "pg.query", Fields: map[string]any{"sql": "COPY items FROM STDIN"}},
+						{Message: "pg.result", Fields: map[string]any{"command": "COPY", "row_count": int64(2)}},
+						{Message: "pg.ready", Fields: map[string]any{}},
+						{Message: "pg.query", Fields: map[string]any{"sql": "COPY items TO STDOUT"}},
+						{Message: "pg.result", Fields: map[string]any{"command": "COPY", "row_count": int64(2)}},
+						{Message: "pg.ready", Fields: map[string]any{}},
+					},
+				)
 			})
 
 			t.Run("cancel", func(t *testing.T) {
@@ -217,7 +254,11 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 
 				// PostgreSQL ignores a cancel that reaches an idle backend, so wait until the Gateway relays the query.
 				require.Eventually(t, func() bool {
-					return logs.FilterMessage("pg_query").FilterField(zap.String("sql", query)).FilterField(dbField).Len() == 1
+					return logs.FilterMessage("pg.query").Filter(func(entry observer.LoggedEntry) bool {
+						fields, _ := entry.ContextMap()["postgresql"].(map[string]any)
+
+						return fields["sql"] == query && fields["process_id"] == conn.PgConn().PID()
+					}).Len() == 1
 				}, 5*time.Second, 10*time.Millisecond)
 
 				require.NoError(t, conn.PgConn().CancelRequest(t.Context()))
@@ -234,21 +275,50 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 
 				entries := logs.All()[seen:]
 
-				testutil.AssertLogsForPostgreSQLSession(t, entries, expectedUser, expectedDatabase, []testutil.PostgreSQLAuditLog{
-					{Message: "pg_query", Fields: map[string]any{"sql": query}},
-					{Message: "pg_result", Fields: map[string]any{"error_code": "57014"}},
-					{Message: "pg_completed", Fields: map[string]any{}},
-				})
+				testutil.AssertLogsForPostgreSQLSession(
+					t,
+					entries,
+					expectedUser,
+					expectedSessionFields,
+					[]testutil.PostgreSQLAuditLog{
+						{Message: "pg.query", Fields: map[string]any{"sql": query}},
+						{Message: "pg.result", Fields: map[string]any{"error_code": "57014"}},
+						{Message: "pg.ready", Fields: map[string]any{}},
+					},
+				)
 				testutil.AssertLogsForPostgreSQLCancel(t, entries, expectedUser, conn.PgConn().PID())
 			})
 
 			require.NoError(t, conn.Close(t.Context()))
 
 			require.Eventually(t, func() bool {
-				return logs.FilterMessage("pg_disconnect").FilterField(dbField).Len() == 1
+				return logs.FilterMessage("pg.disconnect").FilterField(postgresqlFields).Len() == 1
 			}, 5*time.Second, 10*time.Millisecond)
 		})
 	}
+}
+
+// rdsCABundleTransport intercepts requests to the RDS CA truststore and serves bundleFile instead,
+// since floci signs its database certificates with its own root CA.
+type rdsCABundleTransport struct {
+	base       http.RoundTripper
+	bundleFile string
+}
+
+func (r rdsCABundleTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host != "truststore.pki.rds.amazonaws.com" {
+		return r.base.RoundTrip(req)
+	}
+
+	bundle, err := os.ReadFile(r.bundleFile)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := httptest.NewRecorder()
+	_, _ = resp.Write(bundle)
+
+	return resp.Result(), nil
 }
 
 func TestPostgreSQL_AWSIAM(t *testing.T) {
@@ -271,6 +341,11 @@ func TestPostgreSQL_AWSIAM(t *testing.T) {
 	t.Setenv("AWS_SESSION_TOKEN", "")
 	t.Setenv("AWS_ENDPOINT_URL_STS", fmt.Sprintf("http://127.0.0.1:%d", floci.APIPort))
 
+	defaultTransport := http.DefaultTransport
+	http.DefaultTransport = rdsCABundleTransport{base: defaultTransport, bundleFile: certificateFile}
+
+	t.Cleanup(func() { http.DefaultTransport = defaultTransport })
+
 	config := gatewayconfig.Config{
 		Twingate: gatewayconfig.TwingateConfig{
 			Network: network,
@@ -287,8 +362,7 @@ func TestPostgreSQL_AWSIAM(t *testing.T) {
 				},
 			},
 		},
-		PostgreSQL:               &gatewayconfig.PostgreSQLConfig{},
-		UpstreamTrustedCABundles: []gatewayconfig.UpstreamTrustedCABundle{{File: certificateFile}},
+		PostgreSQL: &gatewayconfig.PostgreSQLConfig{},
 	}
 
 	logger, _ := testutil.NewObservedLogger()
@@ -322,7 +396,10 @@ func TestPostgreSQL_AWSIAM(t *testing.T) {
 
 	t.Cleanup(func() { user.Close() })
 
-	conn, err := pgx.Connect(t.Context(), fmt.Sprintf("postgres://client:unused@%s/%s", user.Address, testutil.PostgreSQLDatabase))
+	conn, err := pgx.Connect(
+		t.Context(),
+		fmt.Sprintf("postgres://client:unused@%s/%s", user.Address, testutil.PostgreSQLDatabase),
+	)
 	require.NoError(t, err, "failed to connect to PostgreSQL through the Gateway")
 
 	t.Cleanup(func() { _ = conn.Close(t.Context()) })

@@ -37,7 +37,11 @@ type sshTestEnv struct {
 	logs        *observer.ObservedLogs
 }
 
-func setupSSHGateway(t *testing.T, user *token.User, sshCAConfig gatewayconfig.SSHCAConfig) *sshTestEnv {
+func setupSSHGateway(
+	t *testing.T,
+	user *token.User,
+	sshCAConfig gatewayconfig.SSHCAConfig,
+) *sshTestEnv {
 	t.Helper()
 
 	containerID, sshServerPort := testutil.SetupSSHServer(t, sshUsername)
@@ -149,7 +153,9 @@ func TestSSH(t *testing.T) {
 	env.logs.TakeAll()
 
 	// #nosec G204 -- inputs are from trusted operator configuration
-	_, err = testutil.RunCommand(exec.Command("docker", "exec", env.containerID, "sh", "-c", "echo 'test file copy' > /tmp/test.txt"))
+	_, err = testutil.RunCommand(
+		exec.Command("docker", "exec", env.containerID, "sh", "-c", "echo 'test file copy' > /tmp/test.txt"),
+	)
 	require.NoError(t, err, "failed to create test file in docker container")
 
 	// Test `scp -P 2222 admin@127.0.0.1:/tmp/test.txt /tmp/dir/test.txt`
@@ -333,13 +339,19 @@ func dialViaLocalPortForward(t *testing.T, client *testutil.SSH, remotePort int)
 	// Wait for the tunnel to be established by polling the forwarded port
 	var conn net.Conn
 
-	err = wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 10*time.Second, true, func(_ context.Context) (bool, error) {
-		var dialErr error
+	err = wait.PollUntilContextTimeout(
+		ctx,
+		500*time.Millisecond,
+		10*time.Second,
+		true,
+		func(_ context.Context) (bool, error) {
+			var dialErr error
 
-		conn, dialErr = net.DialTimeout("tcp", localAddress, time.Second)
+			conn, dialErr = net.DialTimeout("tcp", localAddress, time.Second)
 
-		return dialErr == nil, nil
-	})
+			return dialErr == nil, nil
+		},
+	)
 	require.NoError(t, err, "failed to connect to local forwarded port")
 
 	return conn
@@ -387,19 +399,27 @@ func TestSSHRemotePortForwarding(t *testing.T) {
 	// Wait for the remote tunnel to be established by polling from inside the container
 	var output []byte
 
-	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 10*time.Second, true, func(_ context.Context) (bool, error) {
-		var cmdErr error
+	err := wait.PollUntilContextTimeout(
+		ctx,
+		500*time.Millisecond,
+		10*time.Second,
+		true,
+		func(_ context.Context) (bool, error) {
+			var cmdErr error
 
-		output, cmdErr = testutil.RunCommand(exec.Command( // #nosec G204 -- inputs are from trusted operator configuration
-			"docker", "exec", env.containerID, "sh", "-c",
-			fmt.Sprintf("echo 'hello remote port forwarding' | nc -w 2 127.0.0.1 %d", remotePort),
-		))
-		if cmdErr != nil {
-			return false, nil //nolint:nilerr
-		}
+			output, cmdErr = testutil.RunCommand(
+				exec.Command( // #nosec G204 -- inputs are from trusted operator configuration
+					"docker", "exec", env.containerID, "sh", "-c",
+					fmt.Sprintf("echo 'hello remote port forwarding' | nc -w 2 127.0.0.1 %d", remotePort),
+				),
+			)
+			if cmdErr != nil {
+				return false, nil //nolint:nilerr
+			}
 
-		return true, nil
-	})
+			return true, nil
+		},
+	)
 	require.NoError(t, err, "failed to connect to remote forwarded port from container")
 
 	assert.Equal(t, "hello remote port forwarding\n", string(output))

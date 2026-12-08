@@ -17,6 +17,7 @@ import (
 
 // Audit log field names.
 const (
+	fieldPostgreSQL    = "postgresql"
 	fieldSQL           = "sql"
 	fieldStatementName = "statement_name"
 	fieldPortalName    = "portal_name"
@@ -30,11 +31,16 @@ const maxAuditValueBytes = 64 * humanize.KiByte
 // auditor writes one audit line per client message and per statement result, as the relay
 // sees each one.
 type auditor struct {
-	logger *zap.Logger
+	logger        *zap.Logger
+	sessionFields []zap.Field
 }
 
-func newAuditor(logger *zap.Logger) *auditor {
-	return &auditor{logger: logger}
+func newAuditor(logger *zap.Logger, sessionFields []zap.Field) *auditor {
+	return &auditor{logger: logger, sessionFields: sessionFields}
+}
+
+func (a *auditor) postgresqlFields(extra ...zap.Field) zap.Field {
+	return zap.Dict(fieldPostgreSQL, slices.Concat(a.sessionFields, extra)...)
 }
 
 func (a *auditor) onDownstreamMessage(msg pgproto3.FrontendMessage) {
@@ -42,27 +48,33 @@ func (a *auditor) onDownstreamMessage(msg pgproto3.FrontendMessage) {
 	case *pgproto3.Query:
 		sql, truncated := stringField(fieldSQL, msg.String)
 
-		a.logger.Info("pg_query", sql, truncatedField(truncated))
+		a.logger.Info("pg.query", a.postgresqlFields(sql, truncatedField(truncated)))
 	case *pgproto3.Parse:
 		statement, statementTruncated := stringField(fieldStatementName, msg.Name)
 		sql, sqlTruncated := stringField(fieldSQL, msg.Query)
 
-		a.logger.Info("pg_parse", statement, sql, truncatedField(statementTruncated, sqlTruncated))
+		a.logger.Info("pg.parse", a.postgresqlFields(statement, sql, truncatedField(statementTruncated, sqlTruncated)))
 	case *pgproto3.Bind:
 		statement, statementTruncated := stringField(fieldStatementName, msg.PreparedStatement)
 		portal, portalTruncated := stringField(fieldPortalName, msg.DestinationPortal)
 		parameters, parametersTruncated := valueField("parameters", msg.ParameterFormatCodes, msg.Parameters)
 
-		a.logger.Info("pg_bind", statement, portal, parameters,
-			truncatedField(statementTruncated, portalTruncated, parametersTruncated))
+		a.logger.Info("pg.bind", a.postgresqlFields(statement, portal, parameters,
+			truncatedField(statementTruncated, portalTruncated, parametersTruncated)))
 	case *pgproto3.Execute:
 		portal, truncated := stringField(fieldPortalName, msg.Portal)
 
-		a.logger.Info("pg_execute", portal, zap.Uint32("max_rows", msg.MaxRows), truncatedField(truncated))
+		a.logger.Info(
+			"pg.execute",
+			a.postgresqlFields(portal, zap.Uint32("max_rows", msg.MaxRows), truncatedField(truncated)),
+		)
 	case *pgproto3.FunctionCall:
 		arguments, truncated := valueField("arguments", msg.ArgFormatCodes, msg.Arguments)
 
-		a.logger.Info("pg_function_call", zap.Uint32("function", msg.Function), arguments, truncatedField(truncated))
+		a.logger.Info(
+			"pg.function_call",
+			a.postgresqlFields(zap.Uint32("function", msg.Function), arguments, truncatedField(truncated)),
+		)
 	default:
 		// Describe, Close, Sync, Flush, Terminate and the COPY messages are not audited.
 	}
@@ -78,15 +90,15 @@ func (a *auditor) onUpstreamMessage(msg pgproto3.BackendMessage) {
 			fields = append(fields, zap.Int64("row_count", rowCount))
 		}
 
-		a.logger.Info("pg_result", fields...)
+		a.logger.Info("pg.result", a.postgresqlFields(fields...))
 	case *pgproto3.EmptyQueryResponse, *pgproto3.FunctionCallResponse:
-		a.logger.Info("pg_result")
+		a.logger.Info("pg.result", a.postgresqlFields())
 	case *pgproto3.ErrorResponse:
-		a.logger.Info("pg_result", zap.String("error_code", msg.Code))
+		a.logger.Info("pg.result", a.postgresqlFields(zap.String("error_code", msg.Code)))
 	case *pgproto3.PortalSuspended:
-		a.logger.Info("pg_result", zap.Bool("portal_suspended", true))
+		a.logger.Info("pg.result", a.postgresqlFields(zap.Bool("portal_suspended", true)))
 	case *pgproto3.ReadyForQuery:
-		a.logger.Info("pg_completed")
+		a.logger.Info("pg.ready", a.postgresqlFields())
 	default:
 		// DataRow and COPY data are never logged due to privacy and volume reasons. The rest
 		// (ParseComplete, BindComplete, CloseComplete, ParameterDescription, RowDescription, NoData,
@@ -110,7 +122,7 @@ func truncatedField(truncated ...bool) zap.Field {
 	return zap.Skip()
 }
 
-// valueField builds the parameters of a `pg_bind` line and the arguments of a `pg_function_call` line,
+// valueField builds the parameters of a `pg.bind` line and the arguments of a `pg.function_call` line,
 // cutting the value that crosses the audit size cap and dropping the values after it.
 func valueField[F int16 | uint16](name string, formatCodes []F, values [][]byte) (zap.Field, bool) {
 	logged := make([]any, 0, len(values))

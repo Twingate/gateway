@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 
-	backendtls "gateway/internal/backend/tls"
 	"gateway/internal/frontend"
+	"gateway/internal/logging"
 	"gateway/internal/metrics"
 )
 
@@ -42,6 +42,8 @@ func NewProxy(config Config) *Proxy {
 }
 
 func (p *Proxy) Start(ctx context.Context, listener net.Listener) error {
+	p.config.tlsManager.start(ctx)
+
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -104,10 +106,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	}()
 
 	logger := p.config.logger
-	logger.Audit = logger.Audit.With(
-		zap.Object("user", conn.GATClaims().User),
-		zap.String("conn_id", conn.GetID()),
-	)
+	logger.Audit = logger.Audit.With(logging.ConnFields(conn.GetID(), conn.GATClaims())...)
 
 	downstream := newDownstreamConn(conn)
 
@@ -120,15 +119,17 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 			reason = "replication_not_supported"
 		}
 
-		logger.Audit.Error("pg_connect", zap.String("error", reason))
+		logger.Audit.Error("pg.connect", zap.String("error", reason))
 		p.recordSessionError(ctx, metrics.DBOutcomeClientError)
 		downstream.reject(err)
 
 		return err
 	}
 
+	auth := conn.GATClaims().Resource.GatewayMetadata.Auths[0]
+
 	tlsMode := conn.GATClaims().Resource.GatewayMetadata.Upstream.TLSMode
-	upstream := newUpstream(conn.GetUpstreamAddress(), backendtls.NewUpstreamTLSConfig(tlsMode, p.config.caPool))
+	upstream := newUpstream(conn.GetUpstreamAddress(), p.config.tlsManager.config(ctx, auth, tlsMode))
 
 	if cancel != nil {
 		err := upstream.forwardCancelRequest(ctx, cancel)
@@ -140,14 +141,18 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 				reason = "unreachable_upstream"
 			}
 
-			logger.Audit.Error("pg_cancel", zap.Dict("db", zap.Uint32("process_id", cancel.ProcessID)), zap.String("error", reason))
+			logger.Audit.Error(
+				"pg.cancel",
+				zap.Dict(fieldPostgreSQL, zap.Uint32("process_id", cancel.ProcessID)),
+				zap.String("error", reason),
+			)
 
 			// A failure caused by shutdown is not a failed cancel.
 			if ctx.Err() == nil {
 				p.config.metrics.RecordCancel(metrics.DBOutcomeFailure)
 			}
 		} else {
-			logger.Audit.Info("pg_cancel", zap.Dict("db", zap.Uint32("process_id", cancel.ProcessID)))
+			logger.Audit.Info("pg.cancel", zap.Dict(fieldPostgreSQL, zap.Uint32("process_id", cancel.ProcessID)))
 			p.config.metrics.RecordCancel(metrics.DBOutcomeSuccess)
 		}
 
@@ -158,19 +163,17 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	if err := downstream.negotiateProtocolVersion(startup); err != nil {
 		logger.System.Error("Failed to negotiate the protocol version", zap.Error(err))
-		logger.Audit.Error("pg_connect", zap.String("error", "startup_failed"))
+		logger.Audit.Error("pg.connect", zap.String("error", "startup_failed"))
 		p.recordSessionError(ctx, metrics.DBOutcomeClientError)
 		downstream.reject(err)
 
 		return err
 	}
 
-	auth := conn.GATClaims().Resource.GatewayMetadata.Auths[0]
-
 	provider, err := newCredentialProvider(conn.GetUpstreamAddress(), auth, p.config.passwords)
 	if err != nil {
 		logger.System.Error("Failed to get the database credential", zap.Error(err))
-		logger.Audit.Error("pg_connect", zap.String("error", "credential_failed"))
+		logger.Audit.Error("pg.connect", zap.String("error", "credential_failed"))
 		p.recordSessionError(ctx, metrics.DBOutcomeCredentialError)
 		downstream.reject(errFailedToGetCredential)
 
@@ -182,7 +185,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	cred, err := provider.get(ctx)
 	if err != nil {
 		logger.System.Error("Failed to get the database credential", zap.Error(err))
-		logger.Audit.Error("pg_connect", zap.String("error", "credential_failed"))
+		logger.Audit.Error("pg.connect", zap.String("error", "credential_failed"))
 		p.recordSessionError(ctx, metrics.DBOutcomeCredentialError)
 		p.recordCredentialRetrievalError(ctx, string(auth.Type), time.Since(credentialStart))
 		downstream.reject(errFailedToGetCredential)
@@ -208,7 +211,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 			reason = "unreachable_upstream"
 		}
 
-		logger.Audit.Error("pg_connect", zap.String("error", reason))
+		logger.Audit.Error("pg.connect", zap.String("error", reason))
 		downstream.reject(err)
 
 		return err
@@ -220,7 +223,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	if err := downstream.completeLogin(dbConn); err != nil {
 		logger.System.Error("Failed to accept the PostgreSQL client", zap.Error(err))
-		logger.Audit.Error("pg_connect", zap.String("error", "startup_failed"))
+		logger.Audit.Error("pg.connect", zap.String("error", "startup_failed"))
 		p.recordSessionError(ctx, metrics.DBOutcomeClientError)
 		downstream.reject(err)
 
@@ -232,23 +235,22 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	sessionEnded := p.config.metrics.TrackActiveSession()
 	defer sessionEnded()
 
-	logger.Audit = logger.Audit.With(
-		zap.Dict("db",
-			zap.String("user", dbConn.Config.User),
-			zap.String("name", dbConn.Config.Database),
-			zap.Uint32("process_id", dbConn.PID),
-		),
-	)
+	sessionFields := []zap.Field{
+		zap.String("user", dbConn.Config.User),
+		zap.String("database", dbConn.Config.Database),
+		zap.Uint32("process_id", dbConn.PID),
+	}
+	postgresqlFields := zap.Dict(fieldPostgreSQL, sessionFields...)
 
-	logger.Audit.Info("pg_connect")
+	logger.Audit.Info("pg.connect", postgresqlFields)
 
-	relay := newRelay(logger.System, downstream, dbConn, newAuditor(logger.Audit))
+	relay := newRelay(logger.System, downstream, dbConn, newAuditor(logger.Audit, sessionFields))
 
 	err = relay.serve(ctx)
 	if err != nil {
-		logger.Audit.Error("pg_disconnect", zap.String("error", "relay_failed"))
+		logger.Audit.Error("pg.disconnect", postgresqlFields, zap.String("error", "relay_failed"))
 	} else {
-		logger.Audit.Info("pg_disconnect")
+		logger.Audit.Info("pg.disconnect", postgresqlFields)
 	}
 
 	return err

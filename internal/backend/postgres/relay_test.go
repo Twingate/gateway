@@ -47,7 +47,7 @@ func newTestRelay(t *testing.T) *testRelay {
 				Conn:     relayUpstreamConn,
 				Frontend: pgproto3.NewFrontend(relayUpstreamConn, relayUpstreamConn),
 			},
-			newAuditor(zap.New(core)),
+			newTestAuditor(core),
 		),
 		auditLogs:  auditLogs,
 		client:     pgproto3.NewFrontend(clientConn, clientConn),
@@ -278,8 +278,8 @@ func TestRelay_Audit(t *testing.T) {
 	require.NoError(t, err)
 
 	want := []auditLine{
-		{"pg_query", map[string]any{"sql": "SELECT 1"}},
-		{"pg_completed", map[string]any{}},
+		{"pg.query", postgresqlFields(map[string]any{"sql": "SELECT 1"})},
+		{"pg.ready", postgresqlFields(nil)},
 	}
 	assert.Equal(t, want, takeLines(r.auditLogs))
 }

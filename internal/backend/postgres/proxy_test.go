@@ -4,10 +4,11 @@
 package postgres
 
 import (
-	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -28,11 +29,17 @@ import (
 	"gateway/internal/metrics"
 	"gateway/internal/token"
 	"gateway/internal/util/testutil"
+	"gateway/test/data"
 )
 
 // newProxyConn wraps conn in the frontend.ProxyConn the proxy serves, with test GAT claims and
 // the address of the upstream the proxy dials.
-func newProxyConn(conn net.Conn, upstreamAddr string, tlsMode token.TLSClientMode, auth token.Auth) *frontend.ProxyConn {
+func newProxyConn(
+	conn net.Conn,
+	upstreamAddr string,
+	tlsMode token.TLSClientMode,
+	auth token.Auth,
+) *frontend.ProxyConn {
 	upstreamHost, port, _ := net.SplitHostPort(upstreamAddr)
 	upstreamPort, _ := strconv.Atoi(port)
 
@@ -41,7 +48,7 @@ func newProxyConn(conn net.Conn, upstreamAddr string, tlsMode token.TLSClientMod
 	proxyConn.Claims = &token.GATClaims{
 		Resource: token.Resource{
 			ID:      "resource-1",
-			Address: upstreamHost,
+			Address: "postgres.acme.int",
 			GatewayMetadata: token.GatewayMetadata{
 				Upstream: token.Upstream{Port: upstreamPort, TLSMode: tlsMode},
 				Auths:    []token.Auth{auth},
@@ -54,9 +61,10 @@ func newProxyConn(conn net.Conn, upstreamAddr string, tlsMode token.TLSClientMod
 	return proxyConn
 }
 
-// newTestProxy builds a proxy whose trust store holds the test certificate, which the fake
-// upstreams serve. Besides the test credential, it has an "unreadable" credential whose password
-// file does not exist.
+// newTestProxy builds a proxy that trusts the test certificate the fake upstreams serve. Password
+// auth trusts it as a configured CA bundle, and AWS IAM auth as the bundle a stub serves in place
+// of AWS. Besides the test credential, it has an "unreadable" credential whose password file does
+// not exist.
 func newTestProxy(t *testing.T) *Proxy {
 	t.Helper()
 
@@ -70,6 +78,9 @@ func newTestProxy(t *testing.T) *Proxy {
 		},
 	}, []gatewayconfig.UpstreamTrustedCABundle{{File: testCertificateFile}}, metrics.RegisterDBMetrics(prometheus.NewRegistry()), logging.NewNop())
 	require.NoError(t, err)
+
+	fetchedCA := newTestCA(t, data.ProxyCert, data.ProxyKey).cert
+	config.tlsManager.aws.client = &http.Client{Transport: &stubCAServer{certs: []*x509.Certificate{fetchedCA}}}
 
 	return NewProxy(*config)
 }
@@ -135,19 +146,15 @@ var awsIAMAuth = token.Auth{
 
 // newEstablishedSession returns a session whose client is logged in to a fake database, with
 // the proxy relaying between them. It logs in with the aws_iam auth type, whose token is sent
-// as a cleartext password that the fake database accepts.
-func newEstablishedSession(t *testing.T, tlsMode token.TLSClientMode) *testSession {
+// as a cleartext password that the fake database accepts, always over TLS.
+func newEstablishedSession(t *testing.T) *testSession {
 	t.Helper()
 
 	listener, address := newUpstreamListener(t)
-	session := newSession(t, address, tlsMode, awsIAMAuth)
+	session := newSession(t, address, token.TLSClientModeVerifyFull, awsIAMAuth)
 	sendStartup(t, session.client)
 
-	upstreamConn := acceptUpstream(t, listener)
-	if tlsMode != token.TLSClientModeNone {
-		upstreamConn = acceptTLS(t, upstreamConn)
-	}
-
+	upstreamConn := acceptTLS(t, acceptUpstream(t, listener))
 	upstream := acceptAuthentication(t, upstreamConn)
 
 	// The client sees the session state the upstream authentication consumed.
@@ -168,7 +175,18 @@ func newEstablishedSession(t *testing.T, tlsMode token.TLSClientMode) *testSessi
 func newSession(t *testing.T, address string, tlsMode token.TLSClientMode, auth token.Auth) *testSession {
 	t.Helper()
 
-	proxy := newTestProxy(t)
+	return serveSession(t, newTestProxy(t), address, tlsMode, auth)
+}
+
+func serveSession(
+	t *testing.T,
+	proxy *Proxy,
+	address string,
+	tlsMode token.TLSClientMode,
+	auth token.Auth,
+) *testSession {
+	t.Helper()
+
 	core, auditLogs := zapobserver.New(zap.InfoLevel)
 	proxy.config.logger.Audit = zap.New(core)
 	clientConn, serverConn := testutil.TCPPipe(t)
@@ -218,15 +236,13 @@ func assertRejected(t *testing.T, session *testSession, err error) {
 	testutil.AssertEOF(t, session.clientConn)
 }
 
-// loginDB is the db field of every audit line once the fake database accepts the login.
-var loginDB = map[string]any{"user": testDatabaseUser, "name": testDatabaseUser, "process_id": uint32(42)}
-
-// connAuditLine is an audit line of a test session: fields plus the user and connection ID that
-// every line of the session carries.
+// connAuditLine is an audit line of a test session: fields plus the connection fields of every line.
 func connAuditLine(message string, fields map[string]any) auditLine {
 	line := auditLine{message: message, fields: map[string]any{
-		"user":    map[string]any{"id": "", "username": "", "groups": []any{}},
-		"conn_id": "test-conn-id",
+		"conn_id":  "test-conn-id",
+		"user":     map[string]any{"id": "", "username": "", "groups": []any{}},
+		"device":   map[string]any{"id": ""},
+		"resource": map[string]any{"id": "resource-1", "type": "", "address": "postgres.acme.int"},
 	}}
 	maps.Copy(line.fields, fields)
 
@@ -236,7 +252,12 @@ func connAuditLine(message string, fields map[string]any) auditLine {
 func sendStartup(t *testing.T, client *pgproto3.Frontend) {
 	t.Helper()
 
-	client.Send(&pgproto3.StartupMessage{ProtocolVersion: pgproto3.ProtocolVersion30, Parameters: map[string]string{"user": "alice"}})
+	client.Send(
+		&pgproto3.StartupMessage{
+			ProtocolVersion: pgproto3.ProtocolVersion30,
+			Parameters:      map[string]string{"user": "alice"},
+		},
+	)
 	require.NoError(t, client.Flush())
 }
 
@@ -263,7 +284,11 @@ func TestProxy_RejectsWhenShuttingDown(t *testing.T) {
 
 	clientConn, serverConn := net.Pipe()
 
-	require.ErrorIs(t, proxy.serveConn(t.Context(), newProxyConn(serverConn, "unused:5432", token.TLSClientModeNone, passwordAuth)), errShuttingDown)
+	require.ErrorIs(
+		t,
+		proxy.serveConn(t.Context(), newProxyConn(serverConn, "unused:5432", token.TLSClientModeNone, passwordAuth)),
+		errShuttingDown,
+	)
 	testutil.AssertEOF(t, clientConn)
 }
 
@@ -291,7 +316,7 @@ func TestProxy_Start_ServesUntilListenerCloses(t *testing.T) {
 }
 
 func TestProxy_ServeConn(t *testing.T) {
-	session := newEstablishedSession(t, token.TLSClientModeNone)
+	session := newEstablishedSession(t)
 
 	// A query round trip through the relay.
 	session.client.Send(&pgproto3.Query{String: "SELECT 1"})
@@ -324,47 +349,31 @@ func TestProxy_ServeConn(t *testing.T) {
 	testutil.AssertEOF(t, session.clientConn)
 
 	want := []auditLine{
-		connAuditLine("pg_connect", map[string]any{"db": loginDB}),
-		connAuditLine("pg_query", map[string]any{"db": loginDB, "sql": "SELECT 1"}),
-		connAuditLine("pg_result", map[string]any{"db": loginDB, "command": "SELECT", "row_count": int64(1)}),
-		connAuditLine("pg_completed", map[string]any{"db": loginDB}),
-		connAuditLine("pg_disconnect", map[string]any{"db": loginDB}),
+		connAuditLine("pg.connect", postgresqlFields(nil)),
+		connAuditLine("pg.query", postgresqlFields(map[string]any{"sql": "SELECT 1"})),
+		connAuditLine("pg.result", postgresqlFields(map[string]any{"command": "SELECT", "row_count": int64(1)})),
+		connAuditLine("pg.ready", postgresqlFields(nil)),
+		connAuditLine("pg.disconnect", postgresqlFields(nil)),
 	}
 	assert.Equal(t, want, takeLines(session.auditLogs))
 }
 
 func TestProxy_ServeConn_RelayError(t *testing.T) {
-	session := newEstablishedSession(t, token.TLSClientModeNone)
+	session := newEstablishedSession(t)
 
 	session.client.Send(unknownMessage{})
 	require.NoError(t, session.client.Flush())
 
 	require.ErrorIs(t, waitServe(t, session.done), errFailedToReceiveDownstreamMessage)
 
-	want := []auditLine{
-		connAuditLine("pg_connect", map[string]any{"db": loginDB}),
-		connAuditLine("pg_disconnect", map[string]any{"db": loginDB, "error": "relay_failed"}),
-	}
-	assert.Equal(t, want, takeLines(session.auditLogs))
-}
+	disconnect := connAuditLine("pg.disconnect", postgresqlFields(nil))
+	disconnect.fields["error"] = "relay_failed"
 
-// TestProxy_ServeConn_TLS authenticates over TLS, verifying the upstream certificate.
-func TestProxy_ServeConn_TLS(t *testing.T) {
-	session := newEstablishedSession(t, token.TLSClientModeVerifyFull)
-
-	_, ok := session.serverConn.(*tls.Conn)
-	require.True(t, ok)
-
-	session.client.Send(&pgproto3.Terminate{})
-	require.NoError(t, session.client.Flush())
-
-	got, err := session.server.Receive()
-	require.NoError(t, err)
-	assert.IsType(t, &pgproto3.Terminate{}, got)
-	require.NoError(t, session.serverConn.Close())
-
-	require.NoError(t, waitServe(t, session.done))
-	testutil.AssertEOF(t, session.clientConn)
+	assert.Equal(
+		t,
+		[]auditLine{connAuditLine("pg.connect", postgresqlFields(nil)), disconnect},
+		takeLines(session.auditLogs),
+	)
 }
 
 func TestProxy_ServeConn_StartupError(t *testing.T) {
@@ -383,33 +392,62 @@ func TestProxy_ServeConn_StartupError(t *testing.T) {
 	err = waitServe(t, session.done)
 	require.ErrorIs(t, err, errUnsupportedStartupRequest)
 	assertRejected(t, session, err)
-	assert.Equal(t, []auditLine{connAuditLine("pg_connect", map[string]any{"error": "startup_failed"})}, takeLines(session.auditLogs))
+	assert.Equal(
+		t,
+		[]auditLine{connAuditLine("pg.connect", map[string]any{"error": "startup_failed"})},
+		takeLines(session.auditLogs),
+	)
 }
 
 func TestProxy_ServeConn_ReplicationRefused(t *testing.T) {
 	session := newSession(t, "unused:5432", token.TLSClientModeNone, passwordAuth)
 
-	session.client.Send(&pgproto3.StartupMessage{ProtocolVersion: pgproto3.ProtocolVersion30, Parameters: map[string]string{"user": "alice", "replication": "database"}})
+	session.client.Send(
+		&pgproto3.StartupMessage{
+			ProtocolVersion: pgproto3.ProtocolVersion30,
+			Parameters:      map[string]string{"user": "alice", "replication": "database"},
+		},
+	)
 	require.NoError(t, session.client.Flush())
 
 	err := waitServe(t, session.done)
 	require.ErrorIs(t, err, errReplicationNotSupported)
 	assertRejected(t, session, err)
-	assert.Equal(t, []auditLine{connAuditLine("pg_connect", map[string]any{"error": "replication_not_supported"})}, takeLines(session.auditLogs))
+	assert.Equal(
+		t,
+		[]auditLine{connAuditLine("pg.connect", map[string]any{"error": "replication_not_supported"})},
+		takeLines(session.auditLogs),
+	)
 }
 
 // TestProxy_ServeConn_NegotiatesProtocolFirst checks that the protocol version is negotiated
 // before any work is done upstream.
 func TestProxy_ServeConn_NegotiatesProtocolFirst(t *testing.T) {
-	auth := token.Auth{Type: token.AuthTypePassword, User: testDatabaseUser, Password: &token.PasswordAuth{Credential: "other"}}
+	auth := token.Auth{
+		Type:     token.AuthTypePassword,
+		User:     testDatabaseUser,
+		Password: &token.PasswordAuth{Credential: "other"},
+	}
 	session := newSession(t, "unused:5432", token.TLSClientModeNone, auth)
 
-	session.client.Send(&pgproto3.StartupMessage{ProtocolVersion: pgproto3.ProtocolVersion32, Parameters: map[string]string{"user": "alice"}})
+	session.client.Send(
+		&pgproto3.StartupMessage{
+			ProtocolVersion: pgproto3.ProtocolVersion32,
+			Parameters:      map[string]string{"user": "alice"},
+		},
+	)
 	require.NoError(t, session.client.Flush())
 
 	got, err := session.client.Receive()
 	require.NoError(t, err)
-	assert.Equal(t, &pgproto3.NegotiateProtocolVersion{NewestMinorProtocol: pgproto3.ProtocolVersion30, UnrecognizedOptions: []string{}}, got)
+	assert.Equal(
+		t,
+		&pgproto3.NegotiateProtocolVersion{
+			NewestMinorProtocol: pgproto3.ProtocolVersion30,
+			UnrecognizedOptions: []string{},
+		},
+		got,
+	)
 
 	err = waitServe(t, session.done)
 	require.ErrorIs(t, err, errFailedToGetCredential)
@@ -427,7 +465,12 @@ func TestProxy_ServeConn_NegotiateProtocolFails(t *testing.T) {
 	}()
 
 	client := pgproto3.NewFrontend(clientConn, clientConn)
-	client.Send(&pgproto3.StartupMessage{ProtocolVersion: pgproto3.ProtocolVersion32, Parameters: map[string]string{"user": "alice"}})
+	client.Send(
+		&pgproto3.StartupMessage{
+			ProtocolVersion: pgproto3.ProtocolVersion32,
+			Parameters:      map[string]string{"user": "alice"},
+		},
+	)
 	require.NoError(t, client.Flush())
 	require.NoError(t, clientConn.Close())
 
@@ -448,7 +491,7 @@ func TestProxy_ServeConn_CompleteLoginFails(t *testing.T) {
 	sendStartup(t, pgproto3.NewFrontend(clientConn, clientConn))
 	require.NoError(t, clientConn.Close())
 
-	acceptAuthentication(t, acceptUpstream(t, listener))
+	acceptAuthentication(t, acceptTLS(t, acceptUpstream(t, listener)))
 
 	require.ErrorIs(t, waitServe(t, done), errFailedToCompleteLogin)
 }
@@ -464,14 +507,22 @@ func TestProxy_ServeConn_CredentialError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			auth := token.Auth{Type: token.AuthTypePassword, User: testDatabaseUser, Password: &token.PasswordAuth{Credential: tt.credential}}
+			auth := token.Auth{
+				Type:     token.AuthTypePassword,
+				User:     testDatabaseUser,
+				Password: &token.PasswordAuth{Credential: tt.credential},
+			}
 			session := newSession(t, "unused:5432", token.TLSClientModeNone, auth)
 			sendStartup(t, session.client)
 
 			err := waitServe(t, session.done)
 			require.ErrorIs(t, err, errFailedToGetCredential)
 			assertRejected(t, session, err)
-			assert.Equal(t, []auditLine{connAuditLine("pg_connect", map[string]any{"error": "credential_failed"})}, takeLines(session.auditLogs))
+			assert.Equal(
+				t,
+				[]auditLine{connAuditLine("pg.connect", map[string]any{"error": "credential_failed"})},
+				takeLines(session.auditLogs),
+			)
 		})
 	}
 }
@@ -482,7 +533,11 @@ func TestProxy_ServeConn_UpstreamUnreachable(t *testing.T) {
 
 	require.ErrorIs(t, waitServe(t, session.done), errFailedToConnectUpstream)
 	assertRejected(t, session, errFailedToConnectUpstream)
-	assert.Equal(t, []auditLine{connAuditLine("pg_connect", map[string]any{"error": "unreachable_upstream"})}, takeLines(session.auditLogs))
+	assert.Equal(
+		t,
+		[]auditLine{connAuditLine("pg.connect", map[string]any{"error": "unreachable_upstream"})},
+		takeLines(session.auditLogs),
+	)
 }
 
 func TestProxy_ServeConn_UpstreamError(t *testing.T) {
@@ -543,11 +598,15 @@ func TestProxy_ServeConn_AuthenticationRefused(t *testing.T) {
 	require.ErrorAs(t, err, &pgErr)
 	assert.Equal(t, "28P01", pgErr.Code)
 	assertRejected(t, session, err)
-	assert.Equal(t, []auditLine{connAuditLine("pg_connect", map[string]any{"error": "login_rejected"})}, takeLines(session.auditLogs))
+	assert.Equal(
+		t,
+		[]auditLine{connAuditLine("pg.connect", map[string]any{"error": "login_rejected"})},
+		takeLines(session.auditLogs),
+	)
 }
 
 func TestProxy_ServeConn_Cancel(t *testing.T) {
-	db := map[string]any{"process_id": uint32(42)}
+	postgresqlFields := map[string]any{"process_id": uint32(42)}
 
 	tests := []struct {
 		name    string
@@ -557,13 +616,16 @@ func TestProxy_ServeConn_Cancel(t *testing.T) {
 	}{
 		{
 			name: "upstream closes the connection",
-			want: connAuditLine("pg_cancel", map[string]any{"db": db}),
+			want: connAuditLine("pg.cancel", map[string]any{"postgresql": postgresqlFields}),
 		},
 		{
 			name:    "upstream resets the connection",
 			reset:   true,
 			wantErr: errFailedToSendCancelRequest,
-			want:    connAuditLine("pg_cancel", map[string]any{"db": db, "error": "cancel_failed"}),
+			want: connAuditLine(
+				"pg.cancel",
+				map[string]any{"postgresql": postgresqlFields, "error": "cancel_failed"},
+			),
 		},
 	}
 
@@ -607,12 +669,15 @@ func TestProxy_ServeConn_CancelUpstreamUnreachable(t *testing.T) {
 	require.ErrorIs(t, waitServe(t, session.done), errFailedToConnectUpstream)
 	testutil.AssertEOF(t, session.clientConn)
 
-	want := connAuditLine("pg_cancel", map[string]any{"db": map[string]any{"process_id": uint32(42)}, "error": "unreachable_upstream"})
+	want := connAuditLine(
+		"pg.cancel",
+		map[string]any{"postgresql": map[string]any{"process_id": uint32(42)}, "error": "unreachable_upstream"},
+	)
 	assert.Equal(t, []auditLine{want}, takeLines(session.auditLogs))
 }
 
 func TestProxy_Shutdown_ClosesActiveConnection(t *testing.T) {
-	session := newEstablishedSession(t, token.TLSClientModeNone)
+	session := newEstablishedSession(t)
 
 	require.Eventually(t, func() bool {
 		return connCount(session.proxy) == 1

@@ -5,7 +5,9 @@ package testutil
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,7 +51,13 @@ func AssertGetPods(t *testing.T, output []byte) {
 	assert.Equal(t, "test-pod", podList.Items[0].Name)
 }
 
-func AssertLogsForREST(t *testing.T, logs *observer.ObservedLogs, expectedURL string, expectedUser map[string]any, expectedStatusCode int) {
+func AssertLogsForREST(
+	t *testing.T,
+	logs *observer.ObservedLogs,
+	expectedURL string,
+	expectedUser map[string]any,
+	expectedStatusCode int,
+) {
 	t.Helper()
 
 	expectedLogs := logs.FilterField(zap.String("url", expectedURL)).All()
@@ -61,14 +69,21 @@ func AssertLogsForREST(t *testing.T, logs *observer.ObservedLogs, expectedURL st
 	assert.Subset(t, firstLog.ContextMap()["response"], map[string]any{"status_code": expectedStatusCode})
 }
 
-func AssertLogsForExecOrAttach(t *testing.T, logs *observer.ObservedLogs, expectedURL string, expectedUser map[string]any, expectedAsciicastHeader sessionrecorder.AsciicastHeader, expectedAsciicastEvents []string) {
+func AssertLogsForExecOrAttach(
+	t *testing.T,
+	logs *observer.ObservedLogs,
+	expectedURL string,
+	expectedUser map[string]any,
+	expectedAsciicastHeader sessionrecorder.AsciicastHeader,
+	expectedAsciicastEvents []string,
+) {
 	t.Helper()
 
 	expectedLogs := logs.FilterField(zap.String("url", expectedURL)).All()
 	assert.Len(t, expectedLogs, 2, "expected 2 logs for URL %s, user %v", expectedURL, expectedUser)
 
 	firstLog := expectedLogs[0]
-	assert.Equal(t, "session finished", firstLog.Message)
+	assert.Equal(t, logging.SessionLoggerName, firstLog.LoggerName)
 	assert.Equal(t, expectedUser, firstLog.ContextMap()["user"])
 
 	// Validate asciicast header and event
@@ -94,7 +109,12 @@ type SSHChannelRequestLog struct {
 // expectedRequests, in the order the gateway logged them. Each direction is logged by its own
 // goroutine, so an order across directions holds only for causally ordered requests, such as an
 // exec request and the exit-status that follows it.
-func AssertLogsForSSHChannelRequests(t *testing.T, logs *observer.ObservedLogs, expectedUser map[string]any, expectedRequests []SSHChannelRequestLog) {
+func AssertLogsForSSHChannelRequests(
+	t *testing.T,
+	logs *observer.ObservedLogs,
+	expectedUser map[string]any,
+	expectedRequests []SSHChannelRequestLog,
+) {
 	t.Helper()
 
 	requestLogs := logs.FilterMessage("SSH channel request").All()
@@ -150,7 +170,11 @@ func AssertLogsForSSHChannel(t *testing.T, logs *observer.ObservedLogs, expected
 	t.Errorf("no 'SSH channel opened' log matching %v", expectedChannel)
 }
 
-func AssertLogsForSSHGlobalRequest(t *testing.T, logs *observer.ObservedLogs, expectedUser, expectedGlobalRequest map[string]any) {
+func AssertLogsForSSHGlobalRequest(
+	t *testing.T,
+	logs *observer.ObservedLogs,
+	expectedUser, expectedGlobalRequest map[string]any,
+) {
 	t.Helper()
 
 	globalRequestLogs := logs.FilterMessage("SSH global request").All()
@@ -190,7 +214,12 @@ type PostgreSQLAuditLog struct {
 	Fields  map[string]any
 }
 
-func AssertLogsForPostgreSQLSession(t *testing.T, entries []observer.LoggedEntry, expectedUser, expectedDatabase map[string]any, expectedLogs []PostgreSQLAuditLog) {
+func AssertLogsForPostgreSQLSession(
+	t *testing.T,
+	entries []observer.LoggedEntry,
+	expectedUser, expectedSessionFields map[string]any,
+	expectedLogs []PostgreSQLAuditLog,
+) {
 	t.Helper()
 
 	auditLogs := []PostgreSQLAuditLog{}
@@ -199,41 +228,48 @@ func AssertLogsForPostgreSQLSession(t *testing.T, entries []observer.LoggedEntry
 		fields := entry.ContextMap()
 
 		// Only the logs of a relayed session name the database.
-		db, ok := fields["db"].(map[string]any)
-		if entry.LoggerName != logging.AuditLoggerName || !ok || db["name"] == nil {
+		postgresqlFields, ok := fields["postgresql"].(map[string]any)
+		if entry.LoggerName != logging.AuditLoggerName || !ok || postgresqlFields["database"] == nil {
 			continue
 		}
 
 		assert.Equal(t, expectedUser, fields["user"])
+		assert.ElementsMatch(
+			t,
+			[]string{"conn_id", "user", "device", "resource", "postgresql"},
+			slices.Collect(maps.Keys(fields)),
+		)
 
-		for key, value := range expectedDatabase {
-			assert.Equal(t, value, fields[key], "%s mismatch", key)
-			delete(fields, key)
+		for key, value := range expectedSessionFields {
+			assert.Equal(t, value, postgresqlFields[key], "%s mismatch", key)
+			delete(postgresqlFields, key)
 		}
 
-		delete(fields, "user")
-		delete(fields, "conn_id")
-
-		auditLogs = append(auditLogs, PostgreSQLAuditLog{Message: entry.Message, Fields: fields})
+		auditLogs = append(auditLogs, PostgreSQLAuditLog{Message: entry.Message, Fields: postgresqlFields})
 	}
 
 	assert.Equal(t, expectedLogs, auditLogs)
 }
 
-func AssertLogsForPostgreSQLCancel(t *testing.T, entries []observer.LoggedEntry, expectedUser map[string]any, expectedProcessID uint32) {
+func AssertLogsForPostgreSQLCancel(
+	t *testing.T,
+	entries []observer.LoggedEntry,
+	expectedUser map[string]any,
+	expectedProcessID uint32,
+) {
 	t.Helper()
 
 	cancelLogs := []observer.LoggedEntry{}
 
 	for _, entry := range entries {
-		if entry.LoggerName == logging.AuditLoggerName && entry.Message == "pg_cancel" {
+		if entry.LoggerName == logging.AuditLoggerName && entry.Message == "pg.cancel" {
 			cancelLogs = append(cancelLogs, entry)
 		}
 	}
 
 	require.Len(t, cancelLogs, 1)
 	assert.Equal(t, expectedUser, cancelLogs[0].ContextMap()["user"])
-	assert.Equal(t, map[string]any{"process_id": expectedProcessID}, cancelLogs[0].ContextMap()["db"])
+	assert.Equal(t, map[string]any{"process_id": expectedProcessID}, cancelLogs[0].ContextMap()["postgresql"])
 }
 
 func matchesExpected(actual, expected map[string]any) bool {
@@ -246,7 +282,12 @@ func matchesExpected(actual, expected map[string]any) bool {
 	return true
 }
 
-func assertAsciicast(t *testing.T, asciicast string, expectedHeader sessionrecorder.AsciicastHeader, expectedEvents []string) {
+func assertAsciicast(
+	t *testing.T,
+	asciicast string,
+	expectedHeader sessionrecorder.AsciicastHeader,
+	expectedEvents []string,
+) {
 	t.Helper()
 
 	lines := strings.Split(strings.TrimSpace(asciicast), "\n")
