@@ -4,7 +4,6 @@
 package testutil
 
 import (
-	"fmt"
 	"net"
 
 	"gateway/internal/token"
@@ -19,11 +18,11 @@ type User struct {
 	client  *fake.Client
 }
 
-func NewUser(user *token.User, gatewayPort int, kindAddress, controllerURL string) (*User, error) {
+func NewUser(user *token.User, gatewayAddress, kindAddress, controllerURL string) (*User, error) {
 	client := fake.NewClient(
 		user,
 		token.GeoIPLocation{},
-		fmt.Sprintf("127.0.0.1:%d", gatewayPort),
+		gatewayAddress,
 		controllerURL,
 		kindAddress,
 		token.ResourceTypeKubernetes,
@@ -57,13 +56,12 @@ type SSHUser struct {
 
 func NewSSHUser(
 	user *token.User,
-	gatewayPort int,
-	sshServerAddress, controllerURL, knownHostsFile string,
+	gatewayAddress, sshServerAddress, controllerURL, knownHostsFile string,
 ) (*SSHUser, error) {
 	client := fake.NewClient(
 		user,
 		token.GeoIPLocation{},
-		fmt.Sprintf("127.0.0.1:%d", gatewayPort),
+		gatewayAddress,
 		controllerURL,
 		sshServerAddress,
 		token.ResourceTypeSSH,
@@ -96,15 +94,14 @@ type WebAppUser struct {
 func NewWebAppUser(
 	user *token.User,
 	geoIPLocation token.GeoIPLocation,
-	gatewayPort int,
-	upstreamAddress, controllerURL string,
+	gatewayAddress, upstreamAddress, controllerURL string,
 	requestHeaderRewrites map[string]string,
 	opts ...fake.Option,
 ) *WebAppUser {
 	client := fake.NewClient(
 		user,
 		geoIPLocation,
-		fmt.Sprintf("127.0.0.1:%d", gatewayPort),
+		gatewayAddress,
 		controllerURL,
 		upstreamAddress,
 		token.ResourceTypeWebApp,
@@ -131,15 +128,14 @@ type PostgreSQLUser struct {
 
 func NewPostgreSQLUser(
 	user *token.User,
-	gatewayPort int,
-	upstreamAddress, controllerURL string,
+	gatewayAddress, upstreamAddress, controllerURL string,
 	auths []token.Auth,
 	opts ...fake.Option,
 ) *PostgreSQLUser {
 	client := fake.NewClient(
 		user,
 		token.GeoIPLocation{},
-		fmt.Sprintf("127.0.0.1:%d", gatewayPort),
+		gatewayAddress,
 		controllerURL,
 		upstreamAddress,
 		token.ResourceTypePostgreSQL,
