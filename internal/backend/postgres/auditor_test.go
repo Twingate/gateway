@@ -31,21 +31,21 @@ type auditLine struct {
 	fields  map[string]any
 }
 
-var loginSession = []zap.Field{
+var sessionFields = []zap.Field{
 	zap.String("user", testDatabaseUser),
 	zap.String("database", testDatabaseUser),
 	zap.Uint32("process_id", 42),
 }
 
 func newTestAuditor(core zapcore.Core) *auditor {
-	return newAuditor(zap.New(core), loginSession)
+	return newAuditor(zap.New(core), sessionFields)
 }
 
-func loginFields(fields map[string]any) map[string]any {
-	postgresql := map[string]any{"user": testDatabaseUser, "database": testDatabaseUser, "process_id": uint32(42)}
-	maps.Copy(postgresql, fields)
+func postgresqlFields(extra map[string]any) map[string]any {
+	fields := map[string]any{"user": testDatabaseUser, "database": testDatabaseUser, "process_id": uint32(42)}
+	maps.Copy(fields, extra)
 
-	return map[string]any{"postgresql": postgresql}
+	return map[string]any{"postgresql": fields}
 }
 
 // takeLines returns the auditLine written since the last call.
@@ -59,7 +59,7 @@ func takeLines(logs *zapobserver.ObservedLogs) []auditLine {
 	return lines
 }
 
-func TestAuditor_Fields(t *testing.T) {
+func TestAuditor_PostgreSQLFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.log")
 
 	logger, err := logging.New(gatewayconfig.LogConfig{
@@ -70,7 +70,7 @@ func TestAuditor_Fields(t *testing.T) {
 	require.NoError(t, err)
 
 	claims := &token.GATClaims{Resource: token.Resource{ID: "resource-1", Address: "postgres.acme.int"}}
-	audit := newAuditor(logger.Audit.With(logging.ConnFields("test-conn-id", claims)...), loginSession)
+	audit := newAuditor(logger.Audit.With(logging.ConnFields("test-conn-id", claims)...), sessionFields)
 
 	audit.onDownstreamMessage(&pgproto3.Query{String: "SELECT 1"})
 	require.NoError(t, logger.Audit.Sync())
@@ -113,18 +113,18 @@ func TestAuditor_ClientMessages(t *testing.T) {
 		{
 			name: "query",
 			msgs: []pgproto3.FrontendMessage{&pgproto3.Query{String: "SELECT 1"}},
-			want: []auditLine{{"pg.query", loginFields(map[string]any{"sql": "SELECT 1"})}},
+			want: []auditLine{{"pg.query", postgresqlFields(map[string]any{"sql": "SELECT 1"})}},
 		},
 		{
 			name: "query over the cap",
 			msgs: []pgproto3.FrontendMessage{&pgproto3.Query{String: overCap}},
-			want: []auditLine{{"pg.query", loginFields(map[string]any{"sql": atCap, "truncated": true})}},
+			want: []auditLine{{"pg.query", postgresqlFields(map[string]any{"sql": atCap, "truncated": true})}},
 		},
 		{
 			name: "parse",
 			msgs: []pgproto3.FrontendMessage{&pgproto3.Parse{Name: "stmtcache_3", Query: "SELECT $1"}},
 			want: []auditLine{
-				{"pg.parse", loginFields(map[string]any{"statement_name": "stmtcache_3", "sql": "SELECT $1"})},
+				{"pg.parse", postgresqlFields(map[string]any{"statement_name": "stmtcache_3", "sql": "SELECT $1"})},
 			},
 		},
 		{
@@ -133,7 +133,7 @@ func TestAuditor_ClientMessages(t *testing.T) {
 			want: []auditLine{
 				{
 					"pg.parse",
-					loginFields(map[string]any{"statement_name": atCap, "sql": "SELECT 1", "truncated": true}),
+					postgresqlFields(map[string]any{"statement_name": atCap, "sql": "SELECT 1", "truncated": true}),
 				},
 			},
 		},
@@ -142,14 +142,14 @@ func TestAuditor_ClientMessages(t *testing.T) {
 			msgs: []pgproto3.FrontendMessage{
 				&pgproto3.Bind{PreparedStatement: "stmtcache_3", Parameters: [][]byte{[]byte("42")}},
 			},
-			want: []auditLine{{"pg.bind", loginFields(map[string]any{
+			want: []auditLine{{"pg.bind", postgresqlFields(map[string]any{
 				"statement_name": "stmtcache_3", "portal_name": "", "parameters": []any{"42"},
 			})}},
 		},
 		{
 			name: "bind with names over the cap",
 			msgs: []pgproto3.FrontendMessage{&pgproto3.Bind{PreparedStatement: overCap, DestinationPortal: overCap}},
-			want: []auditLine{{"pg.bind", loginFields(map[string]any{
+			want: []auditLine{{"pg.bind", postgresqlFields(map[string]any{
 				"statement_name": atCap, "portal_name": atCap, "parameters": []any{}, "truncated": true,
 			})}},
 		},
@@ -158,14 +158,16 @@ func TestAuditor_ClientMessages(t *testing.T) {
 			msgs: []pgproto3.FrontendMessage{
 				&pgproto3.Bind{PreparedStatement: "stmtcache_3", Parameters: [][]byte{[]byte(overCap)}},
 			},
-			want: []auditLine{{"pg.bind", loginFields(map[string]any{
+			want: []auditLine{{"pg.bind", postgresqlFields(map[string]any{
 				"statement_name": "stmtcache_3", "portal_name": "", "parameters": []any{atCap}, "truncated": true,
 			})}},
 		},
 		{
 			name: "execute",
 			msgs: []pgproto3.FrontendMessage{&pgproto3.Execute{Portal: "p1", MaxRows: 10}},
-			want: []auditLine{{"pg.execute", loginFields(map[string]any{"portal_name": "p1", "max_rows": uint32(10)})}},
+			want: []auditLine{
+				{"pg.execute", postgresqlFields(map[string]any{"portal_name": "p1", "max_rows": uint32(10)})},
+			},
 		},
 		{
 			name: "execute with a portal name over the cap",
@@ -173,7 +175,7 @@ func TestAuditor_ClientMessages(t *testing.T) {
 			want: []auditLine{
 				{
 					"pg.execute",
-					loginFields(map[string]any{"portal_name": atCap, "max_rows": uint32(0), "truncated": true}),
+					postgresqlFields(map[string]any{"portal_name": atCap, "max_rows": uint32(0), "truncated": true}),
 				},
 			},
 		},
@@ -186,7 +188,7 @@ func TestAuditor_ClientMessages(t *testing.T) {
 					Arguments:      [][]byte{{1}},
 				},
 			},
-			want: []auditLine{{"pg.function_call", loginFields(map[string]any{
+			want: []auditLine{{"pg.function_call", postgresqlFields(map[string]any{
 				"function": uint32(1234), "arguments": []any{"AQ=="},
 			})}},
 		},
@@ -232,39 +234,41 @@ func TestAuditor_ServerMessages(t *testing.T) {
 		{
 			name: "command complete with a row count",
 			msgs: []pgproto3.BackendMessage{&pgproto3.CommandComplete{CommandTag: []byte("SELECT 2")}},
-			want: []auditLine{{"pg.result", loginFields(map[string]any{"command": "SELECT", "row_count": int64(2)})}},
+			want: []auditLine{
+				{"pg.result", postgresqlFields(map[string]any{"command": "SELECT", "row_count": int64(2)})},
+			},
 		},
 		{
 			name: "command complete without a row count",
 			msgs: []pgproto3.BackendMessage{&pgproto3.CommandComplete{CommandTag: []byte("SHOW")}},
-			want: []auditLine{{"pg.result", loginFields(map[string]any{"command": "SHOW"})}},
+			want: []auditLine{{"pg.result", postgresqlFields(map[string]any{"command": "SHOW"})}},
 		},
 		{
 			name: "empty query",
 			msgs: []pgproto3.BackendMessage{&pgproto3.EmptyQueryResponse{}},
-			want: []auditLine{{"pg.result", loginFields(nil)}},
+			want: []auditLine{{"pg.result", postgresqlFields(nil)}},
 		},
 		{
 			name: "function call response",
 			msgs: []pgproto3.BackendMessage{&pgproto3.FunctionCallResponse{Result: []byte("1")}},
-			want: []auditLine{{"pg.result", loginFields(nil)}},
+			want: []auditLine{{"pg.result", postgresqlFields(nil)}},
 		},
 		{
 			name: "error",
 			msgs: []pgproto3.BackendMessage{
 				&pgproto3.ErrorResponse{Code: "42501", Message: "permission denied for table users"},
 			},
-			want: []auditLine{{"pg.result", loginFields(map[string]any{"error_code": "42501"})}},
+			want: []auditLine{{"pg.result", postgresqlFields(map[string]any{"error_code": "42501"})}},
 		},
 		{
 			name: "portal suspended",
 			msgs: []pgproto3.BackendMessage{&pgproto3.PortalSuspended{}},
-			want: []auditLine{{"pg.result", loginFields(map[string]any{"portal_suspended": true})}},
+			want: []auditLine{{"pg.result", postgresqlFields(map[string]any{"portal_suspended": true})}},
 		},
 		{
 			name: "ready for query",
 			msgs: []pgproto3.BackendMessage{&pgproto3.ReadyForQuery{TxStatus: 'I'}},
-			want: []auditLine{{"pg.ready", loginFields(nil)}},
+			want: []auditLine{{"pg.ready", postgresqlFields(nil)}},
 		},
 		{
 			name: "never logged",

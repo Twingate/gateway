@@ -120,19 +120,19 @@ func TestPostgreSQL(t *testing.T) {
 
 			t.Cleanup(func() { _ = conn.Close(t.Context()) })
 
-			expectedDatabase := map[string]any{
+			expectedSessionFields := map[string]any{
 				"user":       testutil.PostgreSQLUsername,
 				"database":   testutil.PostgreSQLDatabase,
 				"process_id": conn.PgConn().PID(),
 			}
-			postgresqlField := zap.Dict("postgresql",
+			postgresqlFields := zap.Dict("postgresql",
 				zap.String("user", testutil.PostgreSQLUsername),
 				zap.String("database", testutil.PostgreSQLDatabase),
 				zap.Uint32("process_id", conn.PgConn().PID()),
 			)
 
 			require.Eventually(t, func() bool {
-				return logs.FilterMessage("pg.connect").FilterField(postgresqlField).Len() == 1
+				return logs.FilterMessage("pg.connect").FilterField(postgresqlFields).Len() == 1
 			}, 5*time.Second, 10*time.Millisecond)
 
 			t.Run("single statement query", func(t *testing.T) {
@@ -160,7 +160,7 @@ func TestPostgreSQL(t *testing.T) {
 					t,
 					logs.All()[seen:],
 					expectedUser,
-					expectedDatabase,
+					expectedSessionFields,
 					[]testutil.PostgreSQLAuditLog{
 						{Message: "pg.parse", Fields: map[string]any{"statement_name": statementName, "sql": query}},
 						{Message: "pg.ready", Fields: map[string]any{}},
@@ -191,7 +191,7 @@ func TestPostgreSQL(t *testing.T) {
 					t,
 					logs.All()[seen:],
 					expectedUser,
-					expectedDatabase,
+					expectedSessionFields,
 					[]testutil.PostgreSQLAuditLog{
 						{Message: "pg.query", Fields: map[string]any{"sql": query}},
 						{Message: "pg.result", Fields: map[string]any{"command": "BEGIN"}},
@@ -223,7 +223,7 @@ func TestPostgreSQL(t *testing.T) {
 					t,
 					logs.All()[seen:],
 					expectedUser,
-					expectedDatabase,
+					expectedSessionFields,
 					[]testutil.PostgreSQLAuditLog{
 						{
 							Message: "pg.query",
@@ -255,9 +255,9 @@ func TestPostgreSQL(t *testing.T) {
 				// PostgreSQL ignores a cancel that reaches an idle backend, so wait until the Gateway relays the query.
 				require.Eventually(t, func() bool {
 					return logs.FilterMessage("pg.query").Filter(func(entry observer.LoggedEntry) bool {
-						postgresql, _ := entry.ContextMap()["postgresql"].(map[string]any)
+						fields, _ := entry.ContextMap()["postgresql"].(map[string]any)
 
-						return postgresql["sql"] == query && postgresql["process_id"] == conn.PgConn().PID()
+						return fields["sql"] == query && fields["process_id"] == conn.PgConn().PID()
 					}).Len() == 1
 				}, 5*time.Second, 10*time.Millisecond)
 
@@ -279,7 +279,7 @@ func TestPostgreSQL(t *testing.T) {
 					t,
 					entries,
 					expectedUser,
-					expectedDatabase,
+					expectedSessionFields,
 					[]testutil.PostgreSQLAuditLog{
 						{Message: "pg.query", Fields: map[string]any{"sql": query}},
 						{Message: "pg.result", Fields: map[string]any{"error_code": "57014"}},
@@ -292,7 +292,7 @@ func TestPostgreSQL(t *testing.T) {
 			require.NoError(t, conn.Close(t.Context()))
 
 			require.Eventually(t, func() bool {
-				return logs.FilterMessage("pg.disconnect").FilterField(postgresqlField).Len() == 1
+				return logs.FilterMessage("pg.disconnect").FilterField(postgresqlFields).Len() == 1
 			}, 5*time.Second, 10*time.Millisecond)
 		})
 	}

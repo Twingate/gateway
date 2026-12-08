@@ -278,8 +278,8 @@ func TestRelay_Audit(t *testing.T) {
 	require.NoError(t, err)
 
 	want := []auditLine{
-		{"pg.query", loginFields(map[string]any{"sql": "SELECT 1"})},
-		{"pg.ready", loginFields(nil)},
+		{"pg.query", postgresqlFields(map[string]any{"sql": "SELECT 1"})},
+		{"pg.ready", postgresqlFields(nil)},
 	}
 	assert.Equal(t, want, takeLines(r.auditLogs))
 }

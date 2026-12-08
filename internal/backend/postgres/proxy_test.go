@@ -349,11 +349,11 @@ func TestProxy_ServeConn(t *testing.T) {
 	testutil.AssertEOF(t, session.clientConn)
 
 	want := []auditLine{
-		connAuditLine("pg.connect", loginFields(nil)),
-		connAuditLine("pg.query", loginFields(map[string]any{"sql": "SELECT 1"})),
-		connAuditLine("pg.result", loginFields(map[string]any{"command": "SELECT", "row_count": int64(1)})),
-		connAuditLine("pg.ready", loginFields(nil)),
-		connAuditLine("pg.disconnect", loginFields(nil)),
+		connAuditLine("pg.connect", postgresqlFields(nil)),
+		connAuditLine("pg.query", postgresqlFields(map[string]any{"sql": "SELECT 1"})),
+		connAuditLine("pg.result", postgresqlFields(map[string]any{"command": "SELECT", "row_count": int64(1)})),
+		connAuditLine("pg.ready", postgresqlFields(nil)),
+		connAuditLine("pg.disconnect", postgresqlFields(nil)),
 	}
 	assert.Equal(t, want, takeLines(session.auditLogs))
 }
@@ -366,12 +366,12 @@ func TestProxy_ServeConn_RelayError(t *testing.T) {
 
 	require.ErrorIs(t, waitServe(t, session.done), errFailedToReceiveDownstreamMessage)
 
-	disconnect := connAuditLine("pg.disconnect", loginFields(nil))
+	disconnect := connAuditLine("pg.disconnect", postgresqlFields(nil))
 	disconnect.fields["error"] = "relay_failed"
 
 	assert.Equal(
 		t,
-		[]auditLine{connAuditLine("pg.connect", loginFields(nil)), disconnect},
+		[]auditLine{connAuditLine("pg.connect", postgresqlFields(nil)), disconnect},
 		takeLines(session.auditLogs),
 	)
 }
@@ -606,7 +606,7 @@ func TestProxy_ServeConn_AuthenticationRefused(t *testing.T) {
 }
 
 func TestProxy_ServeConn_Cancel(t *testing.T) {
-	postgresql := map[string]any{"process_id": uint32(42)}
+	postgresqlFields := map[string]any{"process_id": uint32(42)}
 
 	tests := []struct {
 		name    string
@@ -616,13 +616,16 @@ func TestProxy_ServeConn_Cancel(t *testing.T) {
 	}{
 		{
 			name: "upstream closes the connection",
-			want: connAuditLine("pg.cancel", map[string]any{"postgresql": postgresql}),
+			want: connAuditLine("pg.cancel", map[string]any{"postgresql": postgresqlFields}),
 		},
 		{
 			name:    "upstream resets the connection",
 			reset:   true,
 			wantErr: errFailedToSendCancelRequest,
-			want:    connAuditLine("pg.cancel", map[string]any{"postgresql": postgresql, "error": "cancel_failed"}),
+			want: connAuditLine(
+				"pg.cancel",
+				map[string]any{"postgresql": postgresqlFields, "error": "cancel_failed"},
+			),
 		},
 	}
 

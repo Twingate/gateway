@@ -217,7 +217,7 @@ type PostgreSQLAuditLog struct {
 func AssertLogsForPostgreSQLSession(
 	t *testing.T,
 	entries []observer.LoggedEntry,
-	expectedUser, expectedDatabase map[string]any,
+	expectedUser, expectedSessionFields map[string]any,
 	expectedLogs []PostgreSQLAuditLog,
 ) {
 	t.Helper()
@@ -240,7 +240,7 @@ func AssertLogsForPostgreSQLSession(
 			slices.Collect(maps.Keys(fields)),
 		)
 
-		for key, value := range expectedDatabase {
+		for key, value := range expectedSessionFields {
 			assert.Equal(t, value, postgresqlFields[key], "%s mismatch", key)
 			delete(postgresqlFields, key)
 		}

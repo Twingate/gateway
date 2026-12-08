@@ -143,7 +143,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 			logger.Audit.Error(
 				"pg.cancel",
-				zap.Dict("postgresql", zap.Uint32("process_id", cancel.ProcessID)),
+				zap.Dict(fieldPostgreSQL, zap.Uint32("process_id", cancel.ProcessID)),
 				zap.String("error", reason),
 			)
 
@@ -152,7 +152,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 				p.config.metrics.RecordCancel(metrics.DBOutcomeFailure)
 			}
 		} else {
-			logger.Audit.Info("pg.cancel", zap.Dict("postgresql", zap.Uint32("process_id", cancel.ProcessID)))
+			logger.Audit.Info("pg.cancel", zap.Dict(fieldPostgreSQL, zap.Uint32("process_id", cancel.ProcessID)))
 			p.config.metrics.RecordCancel(metrics.DBOutcomeSuccess)
 		}
 
@@ -240,17 +240,17 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 		zap.String("database", dbConn.Config.Database),
 		zap.Uint32("process_id", dbConn.PID),
 	}
-	postgresFields := zap.Dict("postgresql", sessionFields...)
+	postgresqlFields := zap.Dict(fieldPostgreSQL, sessionFields...)
 
-	logger.Audit.Info("pg.connect", postgresFields)
+	logger.Audit.Info("pg.connect", postgresqlFields)
 
 	relay := newRelay(logger.System, downstream, dbConn, newAuditor(logger.Audit, sessionFields))
 
 	err = relay.serve(ctx)
 	if err != nil {
-		logger.Audit.Error("pg.disconnect", postgresFields, zap.String("error", "relay_failed"))
+		logger.Audit.Error("pg.disconnect", postgresqlFields, zap.String("error", "relay_failed"))
 	} else {
-		logger.Audit.Info("pg.disconnect", postgresFields)
+		logger.Audit.Info("pg.disconnect", postgresqlFields)
 	}
 
 	return err
