@@ -36,14 +36,14 @@ type keyConfig struct {
 
 func newKeyConfig(keyType string, keyBits int) (keyConfig, error) {
 	switch keyType {
-	// Ed25519 (also the default when no type is set)
-	case "", "ed25519", ssh.KeyAlgoED25519:
+	// Ed25519
+	case "ed25519", ssh.KeyAlgoED25519:
 		return keyConfig{typ: keyTypeED25519, bits: keyBits}, nil
 
-	// ECDSA variants
-	case "ecdsa":
+	// ECDSA variants (also the default when no type is set)
+	case "", "ecdsa":
 		if keyBits == 0 {
-			keyBits = 256
+			keyBits = 384
 		}
 
 		switch keyBits {
@@ -62,7 +62,7 @@ func newKeyConfig(keyType string, keyBits int) (keyConfig, error) {
 	// RSA variants
 	case "rsa", "ssh-rsa":
 		if keyBits == 0 {
-			keyBits = 4096
+			keyBits = 3072
 		}
 
 		switch keyBits {

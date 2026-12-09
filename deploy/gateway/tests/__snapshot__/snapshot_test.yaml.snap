@@ -333,7 +333,7 @@ should render with SSH enabled:
           gateway:
             username: "test"
             key:
-              type: "ed25519"
+              type: "ecdsa"
             hostCertificate:
               ttl: "24h"
             userCertificate:

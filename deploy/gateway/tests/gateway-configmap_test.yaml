@@ -329,7 +329,7 @@ tests:
               gateway:
                 username: "gateway"
                 key:
-                  type: "ed25519"
+                  type: "ecdsa"
                 hostCertificate:
                   ttl: "24h"
                 userCertificate:
@@ -396,7 +396,7 @@ tests:
               gateway:
                 username: "gateway"
                 key:
-                  type: "ed25519"
+                  type: "ecdsa"
                 hostCertificate:
                   ttl: "24h"
                 userCertificate:
@@ -465,7 +465,7 @@ tests:
               gateway:
                 username: "gateway"
                 key:
-                  type: "ed25519"
+                  type: "ecdsa"
                 hostCertificate:
                   ttl: "24h"
                 userCertificate:

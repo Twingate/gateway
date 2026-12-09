@@ -203,7 +203,7 @@ type TLSAutomationCertificateConfig struct {
 type TLSCertificateKeyConfig struct {
 	Type string `yaml:"type" jsonschema:"default=ecdsa,enum=ecdsa,enum=rsa"`
 	// Bits is the key size: 256, 384 or 521 for ECDSA, and 2048, 3072 or 4096 for RSA. When it is
-	// omitted, it is 256 for ECDSA and 2048 for RSA.
+	// omitted, it is 384 for ECDSA and 3072 for RSA.
 	Bits int `yaml:"bits"`
 }
 
@@ -280,9 +280,9 @@ type SSHGatewayConfig struct {
 type SSHKeyConfig struct {
 	// Type is the key type: ed25519, ecdsa, rsa, or an SSH key type identifier such as ssh-ed25519,
 	// ssh-rsa, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384 or ecdsa-sha2-nistp521.
-	Type string `yaml:"type" jsonschema:"default=ed25519"`
+	Type string `yaml:"type" jsonschema:"default=ecdsa"`
 	// Bits is the key size: 256, 384 or 521 for ECDSA, and 2048, 3072 or 4096 for RSA. When it is
-	// omitted, it is 256 for ECDSA and 4096 for RSA.
+	// omitted, it is 384 for ECDSA and 3072 for RSA.
 	Bits int `yaml:"bits"`
 }
 

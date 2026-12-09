@@ -125,8 +125,9 @@ ssh:
     username: ""
     key:
       # Key type: ed25519, ecdsa, rsa
-      type: "ed25519"
-      # Key bits: ECDSA: 256/384/521, RSA: 2048/3072/4096 (ignored for ed25519)
+      type: "ecdsa"
+      # Key bits: ECDSA: 256/384/521, RSA: 2048/3072/4096. 0 uses the default for the type
+      # (384 for ECDSA, 3072 for RSA); ignored for ed25519.
       bits: 0
     hostCertificate:
       ttl: "24h"
@@ -309,6 +310,12 @@ tls:
           name: ""
           kind: Issuer
           group: cert-manager.io
+        privateKey:
+          # Key algorithm: RSA, ECDSA
+          algorithm: "RSA"
+          # Key size: RSA: 2048/3072/4096, ECDSA: 256/384/521. 0 uses the default for the
+          # algorithm (3072 for RSA, 384 for ECDSA).
+          size: 0
         commonName: ""
         # Leave empty to use cert-manager defaults.
         duration: ""
@@ -334,7 +341,7 @@ tls:
         # Key type: ecdsa, rsa
         type: "ecdsa"
         # Key bits: ECDSA: 256/384/521, RSA: 2048/3072/4096. 0 uses the default for the type
-        # (256 for ECDSA, 2048 for RSA).
+        # (384 for ECDSA, 3072 for RSA).
         bits: 0
 
     # Issuer configuration - exactly one issuer must be specified when automation is enabled

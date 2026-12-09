@@ -491,7 +491,7 @@ Caller should use .Values._generatedCA after calling this template.
 */}}
 {{- define "gateway.generateCA" -}}
 {{- if not .Values._generatedCA }}
-{{- $ca := genCA (printf "%s-ca" (include "gateway.fullname" .)) 365 }}
+{{- $ca := genCAWithKey (printf "%s-ca" (include "gateway.fullname" .)) 365 (genPrivateKey "rsa") }}
 {{- $_ := set .Values "_generatedCA" $ca }}
 {{- end }}
 {{- end }}

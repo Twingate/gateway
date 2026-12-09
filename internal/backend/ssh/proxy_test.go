@@ -751,7 +751,7 @@ func dialDownstream(t *testing.T, sshProxy *Proxy, clientConn net.Conn) (*ssh.Cl
 
 			return checker.CheckHostKey(addr, remote, key)
 		},
-		HostKeyAlgorithms: []string{ssh.CertAlgoED25519v01},
+		HostKeyAlgorithms: []string{ssh.CertAlgoECDSA384v01},
 	}
 
 	conn, channels, requests, err := ssh.NewClientConn(
