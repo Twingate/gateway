@@ -87,6 +87,8 @@ main.go → cmd/start.go → proxy.NewProxy() → proxy.Start()
 
 **SSH Security**: Certificate-based auth. CA options: local (file) or Vault (production); one is required. Separate CAs supported for gateway-host, gateway-user, and upstream verification.
 
+**Key Defaults**: Keys generated without an explicit type or size are at least ECDSA P-384 or RSA 3072, the CNSA 1.0 interim sizes (NSA advisory PP-26-4956). Never lower a default below these. The Helm self-signed CA and leaf use RSA 4096 because Sprig's `genPrivateKey` has no size parameter.
+
 ## Directory Structure
 
 ```text

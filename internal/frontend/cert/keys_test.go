@@ -23,22 +23,22 @@ func TestNewKeyConfig(t *testing.T) {
 		wantErr    error
 	}{
 		{
-			name:       "empty defaults to ecdsa 256",
+			name:       "empty defaults to ecdsa 384",
 			expectType: keyTypeECDSA,
-			expectBits: 256,
+			expectBits: 384,
 		},
 		{
 			name:       "ecdsa default bits",
 			keyType:    "ecdsa",
 			expectType: keyTypeECDSA,
-			expectBits: 256,
+			expectBits: 384,
 		},
 		{
-			name:       "ecdsa 384 bits",
+			name:       "ecdsa 256 bits",
 			keyType:    "ecdsa",
-			keyBits:    384,
+			keyBits:    256,
 			expectType: keyTypeECDSA,
-			expectBits: 384,
+			expectBits: 256,
 		},
 		{
 			name:       "ecdsa 521 bits",
@@ -51,7 +51,7 @@ func TestNewKeyConfig(t *testing.T) {
 			name:       "rsa default bits",
 			keyType:    "rsa",
 			expectType: keyTypeRSA,
-			expectBits: 2048,
+			expectBits: 3072,
 		},
 		{
 			name:       "rsa 4096 bits",

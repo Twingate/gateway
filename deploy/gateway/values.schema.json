@@ -259,11 +259,11 @@
                 "type": {
                   "type": "string",
                   "description": "Key type: ed25519, ecdsa, rsa.",
-                  "default": "ed25519"
+                  "default": "ecdsa"
                 },
                 "bits": {
                   "type": "integer",
-                  "description": "Key bits: ECDSA: 256/384/521, RSA: 2048/3072/4096 (ignored for ed25519).",
+                  "description": "Key bits: ECDSA: 256/384/521, RSA: 2048/3072/4096. 0 uses the default for the type (384 for ECDSA, 3072 for RSA); ignored for ed25519.",
                   "default": 0
                 }
               },
@@ -610,6 +610,24 @@
                         }
                       },
                       "additionalProperties": false
+                    },
+                    "privateKey": {
+                      "type": "object",
+                      "description": "Private key of the leaf certificate.",
+                      "properties": {
+                        "algorithm": {
+                          "type": "string",
+                          "description": "Key algorithm: RSA, ECDSA.",
+                          "enum": ["RSA", "ECDSA"],
+                          "default": "RSA"
+                        },
+                        "size": {
+                          "type": "integer",
+                          "description": "Key size. RSA: 2048/3072/4096, ECDSA: 256/384/521. 0 uses the default for the algorithm (3072 for RSA, 384 for ECDSA).",
+                          "default": 0
+                        }
+                      },
+                      "additionalProperties": false
                     }
                   },
                   "additionalProperties": false
@@ -694,7 +712,7 @@
                     },
                     "bits": {
                       "type": "integer",
-                      "description": "Key size. ECDSA: 256/384/521, RSA: 2048/3072/4096. 0 uses the default for the type (256 for ECDSA, 2048 for RSA).",
+                      "description": "Key size. ECDSA: 256/384/521, RSA: 2048/3072/4096. 0 uses the default for the type (384 for ECDSA, 3072 for RSA).",
                       "default": 0
                     }
                   },

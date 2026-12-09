@@ -35,7 +35,7 @@ func newKeyConfig(keyType string, keyBits int) (keyConfig, error) {
 	// ECDSA (also the default when no type is set)
 	case "", "ecdsa":
 		if keyBits == 0 {
-			keyBits = 256
+			keyBits = 384
 		}
 
 		switch keyBits {
@@ -47,7 +47,7 @@ func newKeyConfig(keyType string, keyBits int) (keyConfig, error) {
 
 	case "rsa":
 		if keyBits == 0 {
-			keyBits = 2048
+			keyBits = 3072
 		}
 
 		switch keyBits {

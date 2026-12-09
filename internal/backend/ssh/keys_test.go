@@ -21,12 +21,6 @@ func TestNewKeyConfig(t *testing.T) {
 		expectBits int
 	}{
 		{
-			name:       "empty defaults to ed25519",
-			keyType:    "",
-			keyBits:    0,
-			expectType: keyTypeED25519,
-		},
-		{
 			name:       "ed25519",
 			keyType:    "ed25519",
 			keyBits:    0,
@@ -39,18 +33,25 @@ func TestNewKeyConfig(t *testing.T) {
 			expectType: keyTypeED25519,
 		},
 		{
+			name:       "empty defaults to ecdsa 384",
+			keyType:    "",
+			keyBits:    0,
+			expectType: keyTypeECDSA,
+			expectBits: 384,
+		},
+		{
 			name:       "ecdsa default bits",
 			keyType:    "ecdsa",
 			keyBits:    0,
 			expectType: keyTypeECDSA,
-			expectBits: 256,
+			expectBits: 384,
 		},
 		{
-			name:       "ecdsa 384 bits",
+			name:       "ecdsa 256 bits",
 			keyType:    "ecdsa",
-			keyBits:    384,
+			keyBits:    256,
 			expectType: keyTypeECDSA,
-			expectBits: 384,
+			expectBits: 256,
 		},
 		{
 			name:       "ecdsa 521 bits",
@@ -85,14 +86,14 @@ func TestNewKeyConfig(t *testing.T) {
 			keyType:    "rsa",
 			keyBits:    0,
 			expectType: keyTypeRSA,
-			expectBits: 4096,
+			expectBits: 3072,
 		},
 		{
 			name:       "ssh-rsa (SSH key type)",
 			keyType:    ssh.KeyAlgoRSA,
 			keyBits:    0,
 			expectType: keyTypeRSA,
-			expectBits: 4096,
+			expectBits: 3072,
 		},
 		{
 			name:       "rsa 2048",
@@ -102,11 +103,11 @@ func TestNewKeyConfig(t *testing.T) {
 			expectBits: 2048,
 		},
 		{
-			name:       "rsa 3072",
+			name:       "rsa 4096",
 			keyType:    "rsa",
-			keyBits:    3072,
+			keyBits:    4096,
 			expectType: keyTypeRSA,
-			expectBits: 3072,
+			expectBits: 4096,
 		},
 	}
 

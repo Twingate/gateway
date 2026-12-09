@@ -17,4 +17,8 @@ should render the leaf Certificate referencing the configured issuer:
         group: cert-manager.io
         kind: ClusterIssuer
         name: my-pki
+      privateKey:
+        algorithm: RSA
+        rotationPolicy: Always
+        size: 3072
       secretName: RELEASE-NAME-gateway-tls

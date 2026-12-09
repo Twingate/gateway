@@ -177,7 +177,7 @@ tls:
         type: ecdsa
 
         # The key size: 256, 384 or 521 for ECDSA, and 2048, 3072 or 4096 for RSA. When it is
-        # omitted, it is 256 for ECDSA and 2048 for RSA.
+        # omitted, it is 384 for ECDSA and 3072 for RSA.
         bits: 0
 
     # Configures the CA that signs automated certificates. Exactly one of local, vault or
@@ -330,11 +330,11 @@ ssh:
     key:
       # The key type: ed25519, ecdsa, rsa, or an SSH key type identifier such as ssh-ed25519,
       # ssh-rsa, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384 or ecdsa-sha2-nistp521.
-      # Default: ed25519
-      type: ed25519
+      # Default: ecdsa
+      type: ecdsa
 
       # The key size: 256, 384 or 521 for ECDSA, and 2048, 3072 or 4096 for RSA. When it is omitted,
-      # it is 256 for ECDSA and 4096 for RSA.
+      # it is 384 for ECDSA and 3072 for RSA.
       bits: 0
 
     # The certificate the Gateway presents to clients. Its ttl defaults to 24h.
