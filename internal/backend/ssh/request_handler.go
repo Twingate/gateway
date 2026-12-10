@@ -6,6 +6,8 @@ package ssh
 import (
 	"go.uber.org/zap"
 	"golang.org/x/crypto/ssh"
+
+	"gateway/internal/logging"
 )
 
 const (
@@ -80,9 +82,7 @@ type windowChangeReq struct {
 // parseRequestPayload unmarshals request payload and logs error if parsing fails.
 func (h *RequestHandler) parseRequestPayload(req *ssh.Request, target any) {
 	if err := ssh.Unmarshal(req.Payload, target); err != nil {
-		h.logger.Error("Failed to parse channel request",
-			zap.Any("ssh", h.sshChannelCtx.withRequest(req.Type, nil)),
-			zap.Error(err))
+		h.logger.System.Error("Failed to parse channel request", zap.Error(err))
 	}
 }
 
@@ -92,8 +92,7 @@ func (h *RequestHandler) handleRequest(req *ssh.Request, sessionSignals SessionS
 	// Reply before signaling session start: the signal unblocks serve() and lets upstream
 	// data flow to the client, which must not reach the client before the request reply.
 	if err := req.Reply(accepted, nil); err != nil {
-		h.logger.Error("Failed to reply to channel request",
-			zap.Any("ssh", h.sshChannelCtx.withRequest(req.Type, nil)), zap.Error(err))
+		h.logger.System.Error("Failed to reply to channel request", zap.Error(err))
 	}
 
 	if startSession {
@@ -111,13 +110,8 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	// A shell, exec, or subsystem request starts the session
 	// see: https://datatracker.ietf.org/doc/html/rfc4254#section-6.5
 	isSessionStartReq := false
-	extra := map[string]any{}
 
-	// logger derives the fields on each call so every log line carries the detail accumulated
-	// in extra so far.
-	logger := func() *zap.Logger {
-		return h.logger.With(zap.Any("ssh", h.sshChannelCtx.withRequest(req.Type, extra)))
-	}
+	var detailFields []zap.Field
 
 	switch req.Type {
 	case requestTypePty:
@@ -131,8 +125,10 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 		var envReq envReq
 		h.parseRequestPayload(req, &envReq)
 
-		extra["name"] = envReq.Name
-		extra["value"] = envReq.Value
+		detailFields = append(
+			detailFields,
+			zap.Dict(fieldEnv, zap.String(fieldName, envReq.Name), zap.String(fieldValue, envReq.Value)),
+		)
 	case requestTypeShell:
 		isSessionStartReq = true
 		command = req.Type
@@ -143,7 +139,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 		h.parseRequestPayload(req, &execReq)
 
 		command = req.Type + " " + execReq.Command
-		extra["command"] = execReq.Command
+		detailFields = append(detailFields, zap.Dict(fieldExec, zap.String(fieldCommand, execReq.Command)))
 	case requestTypeSubsystem:
 		isSessionStartReq = true
 
@@ -151,7 +147,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 		h.parseRequestPayload(req, &subsystemReq)
 
 		command = req.Type + " " + subsystemReq.Name
-		extra["name"] = subsystemReq.Name
+		detailFields = append(detailFields, zap.Dict(fieldSubsystem, zap.String(fieldName, subsystemReq.Name)))
 	case requestTypeWindowChange:
 		var windowChangeReq windowChangeReq
 		h.parseRequestPayload(req, &windowChangeReq)
@@ -167,21 +163,30 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	// Reject duplicates without forwarding: signaling a second session start would send on
 	// the already-closed started channel.
 	if isSessionStartReq && h.sessionStarted {
-		logger().Warn("SSH channel request rejected: duplicate session start")
+		h.logger.Audit.Error(
+			"ssh.channel_request",
+			h.channelRequestFields(req.Type, detailFields...),
+			zap.String(fieldError, "duplicate_session"),
+		)
 
 		return false, false, ""
 	}
 
 	accepted, err := h.targetChannel.SendRequest(req.Type, req.WantReply, req.Payload)
 	if err != nil {
-		logger().Error("Failed to forward channel request", zap.Error(err))
+		h.logger.System.Error("Failed to forward channel request", zap.Error(err))
+		h.logger.Audit.Error(
+			"ssh.channel_request",
+			h.channelRequestFields(req.Type, detailFields...),
+			zap.String(fieldError, "forward_failed"),
+		)
 
 		return false, false, ""
 	}
 
 	// SendRequest's accepted result is meaningless when no reply was asked for.
 	if req.WantReply {
-		extra["accepted"] = accepted
+		detailFields = append(detailFields, zap.Bool(fieldAccepted, accepted))
 	}
 
 	level := zap.InfoLevel
@@ -189,9 +194,9 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 		level = zap.DebugLevel
 	}
 
-	// Check first so withRequest only allocates when the entry is actually written.
-	if ce := h.logger.Check(level, "SSH channel request"); ce != nil {
-		ce.Write(zap.Any("ssh", h.sshChannelCtx.withRequest(req.Type, extra)))
+	// Check first so the fields are only built when the entry is actually written.
+	if ce := h.logger.Audit.Check(level, "ssh.channel_request"); ce != nil {
+		ce.Write(h.channelRequestFields(req.Type, detailFields...))
 	}
 
 	// A session starts only when the target accepted the request; without WantReply there is
@@ -201,11 +206,25 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	return accepted, startSession, command
 }
 
+// channelRequestFields builds the ssh object of an ssh.channel_request line.
+func (h *RequestHandler) channelRequestFields(reqType string, detailFields ...zap.Field) zap.Field {
+	return h.sshChannelCtx.sshFields(
+		h.sshChannelCtx.channelFields(),
+		requestFields(fieldRequest, reqType, h.source, detailFields...),
+	)
+}
+
 type RequestHandler struct {
-	logger *zap.Logger
+	logger logging.Logger
 
 	// SSH channel-level audit context for structured logging
 	sshChannelCtx *sshChannelContext
+
+	// Side that sends the requests this handler forwards, downstream or upstream
+	source string
+
+	// abort closes both channel ends after the handler panicked.
+	abort func()
 
 	// Trigger used to flush any pending requests
 	flushTrigger <-chan RequestHandlerFlushTrigger
@@ -236,7 +255,7 @@ func (h *RequestHandler) handleRequests() SessionSignals {
 	}
 
 	go func() {
-		defer closeOnPanic(h.logger, func() { _ = h.targetChannel.Close() })
+		defer closeOnPanic(h.logger.System, h.abort)
 		defer close(sessionSignals.finished)
 
 		for {
@@ -251,8 +270,7 @@ func (h *RequestHandler) handleRequests() SessionSignals {
 
 			case trigger, ok := <-h.flushTrigger:
 				if !ok {
-					h.logger.Error("Flush trigger channel closed prematurely",
-						zap.Any("ssh", h.sshChannelCtx.baseFields()))
+					h.logger.System.Error("Flush trigger channel closed prematurely")
 
 					return
 				}
