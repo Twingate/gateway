@@ -39,8 +39,7 @@ func NewHandler(cfg Config) *Handler {
 			conn := httpproxy.ProxyConnFromContext(r.In.Context())
 			logger := httpproxy.LoggerFromContext(r.In.Context())
 
-			if err := rewrite(r, conn, cfg.requestHeaders, logger.Audit); err != nil {
-				logger.Audit.Error("failed to rewrite headers", zap.Error(err))
+			if err := rewrite(r, conn, cfg.requestHeaders, logger.System); err != nil {
 				panic(err)
 			}
 		},
@@ -49,7 +48,8 @@ func NewHandler(cfg Config) *Handler {
 			metrics.ResourceTypeWebApp,
 			createUpstreamRoundTripper(cfg.caPool),
 		),
-		ErrorLog: errorLog,
+		ModifyResponse: httpproxy.RecordUpgradeHeaders,
+		ErrorLog:       errorLog,
 	}
 
 	return &Handler{proxy: proxy}

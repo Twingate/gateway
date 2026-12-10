@@ -18,7 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 
 	"gateway/internal/backend/httpproxy"
 	"gateway/internal/backend/webapp/template"
@@ -60,18 +59,14 @@ func TestNewHandler_PanicsOnRewriteError(t *testing.T) {
 		logger:              logging.NewNop(),
 	})
 
-	core, logs := observer.New(zap.ErrorLevel)
-	logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
-
 	req := httptest.NewRequest(http.MethodGet, "http://test/api", nil)
 	ctx := context.WithValue(req.Context(), httpproxy.ConnContextKey{}, conn)
-	ctx = context.WithValue(ctx, httpproxy.LoggerKey{}, logger)
+	ctx = context.WithValue(ctx, httpproxy.LoggerKey{}, logging.NewNop())
 	req = req.WithContext(ctx)
 
 	assert.Panics(t, func() {
 		handler.ServeHTTP(httptest.NewRecorder(), req)
 	})
-	assert.Equal(t, 1, logs.FilterMessage("failed to rewrite headers").Len())
 }
 
 func withRequestHeaderRewrites(base *token.GATClaims, rewrites map[string]string) *token.GATClaims {

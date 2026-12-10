@@ -48,8 +48,13 @@ func NewHandler(cfg Config) (*Handler, error) {
 			conn := httpproxy.ProxyConnFromContext(r.In.Context())
 			rewrite(r, conn)
 		},
-		Transport: metrics.InstrumentRoundTripper(cfg.roundTripperMetrics, metrics.ResourceTypeKubernetes, transport),
-		ErrorLog:  errorLog,
+		Transport: metrics.InstrumentRoundTripper(
+			cfg.roundTripperMetrics,
+			metrics.ResourceTypeKubernetes,
+			transport,
+		),
+		ModifyResponse: httpproxy.RecordUpgradeHeaders,
+		ErrorLog:       errorLog,
 	}
 
 	handler := &Handler{

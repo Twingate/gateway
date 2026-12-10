@@ -153,7 +153,16 @@ func TestWebApp(t *testing.T) {
 		"username": "alex@acme.com",
 		"groups":   []any{"OnCall", "Engineering"},
 	}
-	testutil.AssertLogsForREST(t, logs, "/", expectedUser, http.StatusOK)
+
+	upstreamHost, _, err := net.SplitHostPort(upstreamAddress)
+	require.NoError(t, err, "failed to split upstream address")
+
+	expectedResource := map[string]any{
+		"id":      "resource-1",
+		"type":    "WEB_APP",
+		"address": upstreamHost,
+	}
+	testutil.AssertLogsForREST(t, logs, "/", expectedUser, expectedResource, http.StatusOK)
 }
 
 func TestWebApp_HTTP2(t *testing.T) { //nolint:tparallel // subtests share a transport and context closed by the parent
