@@ -5,6 +5,7 @@ package ssh
 
 import (
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -102,8 +103,9 @@ func (c *ChannelPair) serve() {
 	logger.Audit = logger.Audit.With(field)
 
 	var (
-		rec   sessionrecorder.Recorder
-		recMu sync.RWMutex
+		rec          sessionrecorder.Recorder
+		recMu        sync.RWMutex
+		ptyRequested bool
 	)
 
 	// Create default asciinema header
@@ -124,6 +126,7 @@ func (c *ChannelPair) serve() {
 		onPtyRequest: func(req ptyReq) {
 			// Set the asciinema header with the pty request details only once
 			c.ptyRequestOnce.Do(func() {
+				ptyRequested = true
 				asciinemaHeader.Width = int(req.WidthColumns)
 				asciinemaHeader.Height = int(req.HeightRows)
 			})
@@ -177,7 +180,7 @@ func (c *ChannelPair) serve() {
 
 	var processor io.Writer
 
-	if command == requestTypeShell {
+	if shouldStartRecorder(command, ptyRequested) {
 		recMu.Lock()
 
 		logger.Session = logger.Session.With(field)
@@ -188,7 +191,7 @@ func (c *ChannelPair) serve() {
 		defer rec.Stop()
 
 		// Write the asciinema header to the recorder
-		// Note: We are relying on the convention that 'pty-req' will be sent prior to 'shell' requests,
+		// Note: We are relying on the convention that 'pty-req' will be sent prior to 'shell' and 'exec' requests,
 		// so we should have already set the asciinema header with the pty request details
 		// in the onPtyRequest() callback on the sourceRequestHandler
 		err := rec.WriteHeader(asciinemaHeader)
@@ -224,6 +227,11 @@ func (c *ChannelPair) serve() {
 	}
 
 	copier.start()
+}
+
+// shouldStartRecorder reports whether a session is interactive: a shell, or an exec after a pty-req like `ssh -t bash`.
+func shouldStartRecorder(command string, ptyRequested bool) bool {
+	return command == requestTypeShell || (ptyRequested && strings.HasPrefix(command, requestTypeExec+" "))
 }
 
 func (c *ChannelPair) close() {

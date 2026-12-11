@@ -120,13 +120,6 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	}
 
 	switch req.Type {
-	case requestTypePty:
-		var ptyReq ptyReq
-		h.parseRequestPayload(req, &ptyReq)
-
-		if h.onPtyRequest != nil {
-			h.onPtyRequest(ptyReq)
-		}
 	case requestTypeEnv:
 		var envReq envReq
 		h.parseRequestPayload(req, &envReq)
@@ -197,6 +190,14 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	// A session starts only when the target accepted the request; without WantReply there is
 	// no confirmation and the session starts unconditionally (RFC 4254, Section 6.5).
 	startSession = isSessionStartReq && (accepted || !req.WantReply)
+
+	// The target has a pty only once it accepted the request, by the same rule as a session start.
+	if req.Type == requestTypePty && (accepted || !req.WantReply) && h.onPtyRequest != nil {
+		var ptyReq ptyReq
+		h.parseRequestPayload(req, &ptyReq)
+
+		h.onPtyRequest(ptyReq)
+	}
 
 	return accepted, startSession, command
 }
