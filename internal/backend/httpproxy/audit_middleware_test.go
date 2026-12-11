@@ -133,7 +133,7 @@ func TestAuditMiddleware(t *testing.T) {
 		{
 			name: "Handler being hijacked",
 			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = RecordUpgradeHeaders(
+				_ = recordUpgradeHeaders(
 					&http.Response{StatusCode: http.StatusSwitchingProtocols, Header: w.Header(), Request: r},
 				)
 

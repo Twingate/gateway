@@ -15,7 +15,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 
 	"gateway/internal/backend/httpproxy"
 	backendtls "gateway/internal/backend/tls"
@@ -32,10 +31,8 @@ type Handler struct {
 }
 
 func NewHandler(cfg Config) *Handler {
-	errorLog, _ := zap.NewStdLogAt(cfg.logger.System, zapcore.ErrorLevel)
-
-	proxy := &httputil.ReverseProxy{
-		Rewrite: func(r *httputil.ProxyRequest) {
+	proxy := httpproxy.NewReverseProxy(
+		func(r *httputil.ProxyRequest) {
 			conn := httpproxy.ProxyConnFromContext(r.In.Context())
 			logger := httpproxy.LoggerFromContext(r.In.Context())
 
@@ -43,14 +40,13 @@ func NewHandler(cfg Config) *Handler {
 				panic(err)
 			}
 		},
-		Transport: metrics.InstrumentRoundTripper(
+		metrics.InstrumentRoundTripper(
 			cfg.roundTripperMetrics,
 			metrics.ResourceTypeWebApp,
 			createUpstreamRoundTripper(cfg.caPool),
 		),
-		ModifyResponse: httpproxy.RecordUpgradeHeaders,
-		ErrorLog:       errorLog,
-	}
+		cfg.logger.System,
+	)
 
 	return &Handler{proxy: proxy}
 }

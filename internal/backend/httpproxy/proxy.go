@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"time"
 
 	"go.uber.org/zap"
@@ -73,6 +74,21 @@ func NewProxy(cfg Config) *Proxy {
 
 	return &Proxy{
 		httpServer: httpServer,
+	}
+}
+
+func NewReverseProxy(
+	rewrite func(*httputil.ProxyRequest),
+	transport http.RoundTripper,
+	logger *zap.Logger,
+) *httputil.ReverseProxy {
+	errorLog, _ := zap.NewStdLogAt(logger, zapcore.ErrorLevel)
+
+	return &httputil.ReverseProxy{
+		Rewrite:        rewrite,
+		Transport:      transport,
+		ModifyResponse: recordUpgradeHeaders,
+		ErrorLog:       errorLog,
 	}
 }
 

@@ -103,9 +103,9 @@ func LoggerFromContext(ctx context.Context) logging.Logger {
 
 type responseWriterKey struct{}
 
-// RecordUpgradeHeaders keeps a 101's headers for the audit log: ReverseProxy hijacks before it copies
+// recordUpgradeHeaders keeps a 101's headers for the audit log: ReverseProxy hijacks before it copies
 // them to the writer.
-func RecordUpgradeHeaders(res *http.Response) error {
+func recordUpgradeHeaders(res *http.Response) error {
 	if res.StatusCode == http.StatusSwitchingProtocols {
 		if rw, ok := res.Request.Context().Value(responseWriterKey{}).(*responseWriter); ok {
 			rw.headers = res.Header
