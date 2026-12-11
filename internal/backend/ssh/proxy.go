@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -166,18 +165,6 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 		return err
 	}
 
-	// x/crypto/ssh has no typed error for a refused login, but the host key is checked before
-	// authentication starts.
-	var hostKeyAccepted atomic.Bool
-
-	hostKeyCallback := upstreamConfig.HostKeyCallback
-	upstreamConfig.HostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		err := hostKeyCallback(hostname, remote, key)
-		hostKeyAccepted.Store(err == nil)
-
-		return err
-	}
-
 	// Start connection to upstream SSH server
 	dialer := net.Dialer{Timeout: upstreamConnTimeout}
 
@@ -207,12 +194,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	stop()
 
 	if err != nil {
-		reason := "handshake_failed"
-		if hostKeyAccepted.Load() {
-			reason = "login_rejected"
-		}
-
-		logger.Audit.Error("ssh.connect", sshCtx.sshFields(), zap.String(fieldError, reason))
+		logger.Audit.Error("ssh.connect", sshCtx.sshFields(), zap.String(fieldError, "login_rejected"))
 
 		closeDownstreamSSH(downstreamConn, logger.System)
 

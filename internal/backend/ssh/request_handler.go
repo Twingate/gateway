@@ -223,8 +223,8 @@ type RequestHandler struct {
 	// Side that sends the requests this handler forwards, downstream or upstream
 	source string
 
-	// abort closes both channel ends after the handler panicked.
-	abort func()
+	// close closes both channel ends after the handler panicked.
+	close func()
 
 	// Trigger used to flush any pending requests
 	flushTrigger <-chan RequestHandlerFlushTrigger
@@ -255,7 +255,7 @@ func (h *RequestHandler) handleRequests() SessionSignals {
 	}
 
 	go func() {
-		defer closeOnPanic(h.logger.System, h.abort)
+		defer closeOnPanic(h.logger.System, h.close)
 		defer close(sessionSignals.finished)
 
 		for {

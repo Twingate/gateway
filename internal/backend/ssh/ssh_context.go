@@ -50,7 +50,6 @@ type sshContext struct {
 	serverVersion string
 }
 
-// sshFields builds the ssh object of an audit line, without the values a failed connection never learned.
 func (s *sshContext) sshFields(extra ...zap.Field) zap.Field {
 	return zap.Dict(fieldSSH, slices.Concat([]zap.Field{
 		knownField(fieldSessionID, s.sessionID),

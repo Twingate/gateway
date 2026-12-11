@@ -147,7 +147,7 @@ func (c *ConnPair) ChannelsOpened() int {
 func (c *ConnPair) serve() error {
 	// When either side closes, close the other to unblock all ranging goroutines.
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.System, c.abort)
+		defer closeOnPanic(c.logger.System, c.close)
 
 		_ = c.downstream.conn.Wait()
 
@@ -157,7 +157,7 @@ func (c *ConnPair) serve() error {
 	})
 
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.System, c.abort)
+		defer closeOnPanic(c.logger.System, c.close)
 
 		_ = c.upstream.conn.Wait()
 
@@ -168,7 +168,7 @@ func (c *ConnPair) serve() error {
 
 	// Forward global requests in both directions
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.System, c.abort)
+		defer closeOnPanic(c.logger.System, c.close)
 
 		c.handleGlobalRequests(
 			c.downstream.requests,
@@ -179,7 +179,7 @@ func (c *ConnPair) serve() error {
 	})
 
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.System, c.abort)
+		defer closeOnPanic(c.logger.System, c.close)
 
 		c.handleGlobalRequests(
 			c.upstream.requests,
@@ -191,7 +191,7 @@ func (c *ConnPair) serve() error {
 
 	// Forward channels in both directions
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.System, c.abort)
+		defer closeOnPanic(c.logger.System, c.close)
 
 		c.forwardChannels(
 			c.downstream.channels,
@@ -203,7 +203,7 @@ func (c *ConnPair) serve() error {
 	})
 
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.System, c.abort)
+		defer closeOnPanic(c.logger.System, c.close)
 
 		c.forwardChannels(
 			c.upstream.channels,
@@ -400,13 +400,10 @@ func (c *ConnPair) forwardGlobalRequest(
 	return accepted, replyPayload
 }
 
-// abort closes both connections after a goroutine serving them panicked.
-func (c *ConnPair) abort() {
-	c.panicked.Store(true)
-	c.close()
-}
-
+// close closes both connections after a goroutine serving them panicked.
 func (c *ConnPair) close() {
+	c.panicked.Store(true)
+
 	if err := c.downstream.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 		c.logger.System.Error("Failed to close downstream connection", zap.Error(err))
 	}

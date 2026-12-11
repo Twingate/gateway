@@ -291,7 +291,7 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 				return listener.Addr().String()
 			},
 			wantErr:   "ssh: handshake failed",
-			wantLabel: "handshake_failed",
+			wantLabel: "login_rejected",
 		},
 		{
 			name: "upstream host key not trusted",
@@ -306,7 +306,7 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 				return newEchoServer(t, caPublicKey(t, sshProxy.config.caProvider.gatewayUserCA())).addr
 			},
 			wantErr:   "ssh: handshake failed",
-			wantLabel: "handshake_failed",
+			wantLabel: "login_rejected",
 		},
 		{
 			name: "upstream rejects the proxy's user certificate",

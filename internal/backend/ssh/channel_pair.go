@@ -117,7 +117,7 @@ func (c *ChannelPair) serve() (err error) {
 			err = errChannelPanicked
 		}
 	}()
-	defer closeOnPanic(c.logger.System, c.abort)
+	defer closeOnPanic(c.logger.System, c.close)
 
 	logger := c.logger
 
@@ -139,7 +139,7 @@ func (c *ChannelPair) serve() (err error) {
 		logger:            c.logger,
 		sshChannelCtx:     c.sshChannelCtx,
 		source:            c.sshChannelCtx.sourceLabel,
-		abort:             c.abort,
+		close:             c.close,
 		flushTrigger:      sourceEOFTrigger,
 		sourceRequestChan: c.source.requests,
 		targetChannel:     c.target.ch,
@@ -174,7 +174,7 @@ func (c *ChannelPair) serve() (err error) {
 		logger:            c.logger,
 		sshChannelCtx:     c.sshChannelCtx,
 		source:            c.sshChannelCtx.targetLabel,
-		abort:             c.abort,
+		close:             c.close,
 		flushTrigger:      targetEOFTrigger,
 		sourceRequestChan: c.target.requests,
 		targetChannel:     c.source.ch,
@@ -224,7 +224,7 @@ func (c *ChannelPair) serve() (err error) {
 
 	copier := &BidirectionalCopier{
 		logger: logger.System,
-		abort:  c.abort,
+		close:  c.close,
 		SourceToTarget: ChannelCopyPair{
 			logger:          logger.System,
 			Src:             c.source.ch,
@@ -250,13 +250,10 @@ func (c *ChannelPair) serve() (err error) {
 	return copier.start()
 }
 
-// abort closes both channel ends after a goroutine serving them panicked.
-func (c *ChannelPair) abort() {
-	c.panicked.Store(true)
-	c.close()
-}
-
+// close closes both channel ends after a goroutine serving them panicked.
 func (c *ChannelPair) close() {
+	c.panicked.Store(true)
+
 	_ = c.source.ch.Close()
 	_ = c.target.ch.Close()
 }
