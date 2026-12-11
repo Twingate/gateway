@@ -5,6 +5,7 @@ package ssh
 
 import (
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -162,10 +163,7 @@ func (c *ChannelPair) serve() {
 	}
 	targetSessionSignals := targetRequestHandler.handleRequests()
 
-	var (
-		command             string
-		shouldStartRecorder bool
-	)
+	var command string
 
 	if c.sshChannelCtx.channelType == channelTypeSession {
 		// Wait for session to start from source prior to starting the data copying
@@ -178,14 +176,11 @@ func (c *ChannelPair) serve() {
 
 			return
 		}
-
-		// An exec after a pty-req is interactive too, e.g. `ssh -t bash`
-		shouldStartRecorder = command == requestTypeShell || ptyRequested
 	}
 
 	var processor io.Writer
 
-	if shouldStartRecorder {
+	if shouldStartRecorder(command, ptyRequested) {
 		recMu.Lock()
 
 		logger.Session = logger.Session.With(field)
@@ -232,6 +227,11 @@ func (c *ChannelPair) serve() {
 	}
 
 	copier.start()
+}
+
+// shouldStartRecorder reports whether a session is interactive: a shell, or an exec after a pty-req like `ssh -t bash`.
+func shouldStartRecorder(command string, ptyRequested bool) bool {
+	return command == requestTypeShell || (ptyRequested && strings.HasPrefix(command, requestTypeExec+" "))
 }
 
 func (c *ChannelPair) close() {

@@ -716,6 +716,23 @@ func TestChannelPair_SessionRejectedPtyExecNoRecording(t *testing.T) {
 	assert.Equal(t, recorderState{}, channels.recorder.state())
 }
 
+func TestChannelPair_SessionPtySubsystemNoRecording(t *testing.T) {
+	// ssh -t -s host sftp sends a pty-req before the subsystem, whose protocol bytes are not terminal output.
+	channels := newProxyChannels(t, "session")
+	done := channels.serve(t)
+
+	channels.sendRequestAwaitReply(
+		t,
+		requestTypePty,
+		ssh.Marshal(ptyReq{Term: "xterm", WidthColumns: 80, HeightRows: 24}),
+	)
+	channels.sendRequestAwaitReply(t, requestTypeSubsystem, ssh.Marshal(subsystemReq{Name: "sftp"}))
+
+	channels.close(t, done)
+
+	assert.Equal(t, recorderState{}, channels.recorder.state())
+}
+
 func TestChannelPair_SessionNonShellNoRecording(t *testing.T) {
 	tests := []struct {
 		name    string
