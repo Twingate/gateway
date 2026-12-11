@@ -208,23 +208,20 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 
 // channelRequestFields builds the ssh object of an ssh.channel_request line.
 func (h *RequestHandler) channelRequestFields(reqType string, detailFields ...zap.Field) zap.Field {
-	return h.sshChannelCtx.sshFields(
-		h.sshChannelCtx.channelFields(),
-		requestFields(fieldRequest, reqType, h.source, detailFields...),
+	return h.sshRequestCtx.sshFields(
+		h.sshRequestCtx.channelFields(),
+		requestFields(fieldRequest, reqType, h.sshRequestCtx.source, detailFields...),
 	)
 }
 
 type RequestHandler struct {
 	logger logging.Logger
 
-	// SSH channel-level audit context for structured logging
-	sshChannelCtx *sshChannelContext
+	// SSH request-level audit context for structured logging
+	sshRequestCtx *sshRequestContext
 
-	// Side that sends the requests this handler forwards, downstream or upstream
-	source string
-
-	// close closes both channel ends after the handler panicked.
-	close func()
+	// abort closes both channel ends after the handler panicked.
+	abort func()
 
 	// Trigger used to flush any pending requests
 	flushTrigger <-chan RequestHandlerFlushTrigger
@@ -257,7 +254,7 @@ func (h *RequestHandler) handleRequests() SessionSignals {
 	go func() {
 		defer close(sessionSignals.finished)
 		// Runs before finished closes, so serve() sees the pair marked panicked.
-		defer closeOnPanic(h.logger.System, h.close)
+		defer closeOnPanic(h.logger.System, h.abort)
 
 		for {
 			select {

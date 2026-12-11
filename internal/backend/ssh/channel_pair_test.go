@@ -612,18 +612,13 @@ func TestChannelPair_SessionStartTimeout(t *testing.T) {
 	_, err := channels.source.ch.Write([]byte("never-copied"))
 	require.NoError(t, err)
 
-	read := startRead(channels.target.ch, len("never-copied"))
-
 	waitDone(t, done)
 	assert.GreaterOrEqual(t, time.Since(start), shortTimeout)
 	require.ErrorIs(t, channels.serveErr, errSessionStartTimeout)
 
-	select {
-	case <-read:
-		t.Fatal("data was copied even though the session never started")
-	default:
-	}
-
+	// Buffered data is read before EOF, so EOF on the target also proves nothing was copied.
+	testutil.AssertEOF(t, channels.source.ch)
+	testutil.AssertEOF(t, channels.target.ch)
 	assert.Equal(t, recorderState{}, channels.recorder.state(), "no session => no recorder")
 
 	channels.close(t, done)

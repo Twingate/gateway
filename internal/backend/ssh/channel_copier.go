@@ -130,8 +130,8 @@ type BidirectionalCopier struct {
 	SourceToTarget ChannelCopyPair
 	TargetToSource ChannelCopyPair
 
-	// close closes both channel ends after a copy direction panicked.
-	close func()
+	// abort closes both channel ends after a copy direction panicked.
+	abort func()
 }
 
 // start relays both directions until they finish and returns the errors that ended them.
@@ -144,12 +144,12 @@ func (c *BidirectionalCopier) start() error {
 	// Either direction panicking closes both channel ends, so a dead copy direction cannot
 	// leave the other blocked.
 	wg.Go(func() {
-		defer closeOnPanic(c.logger, c.close)
+		defer closeOnPanic(c.logger, c.abort)
 
 		sourceErr = c.SourceToTarget.copy()
 	})
 	wg.Go(func() {
-		defer closeOnPanic(c.logger, c.close)
+		defer closeOnPanic(c.logger, c.abort)
 
 		targetErr = c.TargetToSource.copy()
 	})

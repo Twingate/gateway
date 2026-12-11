@@ -105,6 +105,14 @@ func (c *sshChannelContext) channelFields(extra ...zap.Field) zap.Field {
 	}, c.openFields, extra)...)
 }
 
+// sshRequestContext carries channel request-level SSH metadata for audit logging.
+type sshRequestContext struct {
+	*sshChannelContext
+
+	// Side that sent the request, downstream or upstream
+	source string
+}
+
 // requestFields builds the request object of an ssh.channel_request line, or with key global_request, the
 // object of an ssh.global_request line.
 func requestFields(key, reqType, source string, extra ...zap.Field) zap.Field {

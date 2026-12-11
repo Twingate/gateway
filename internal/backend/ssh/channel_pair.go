@@ -117,7 +117,7 @@ func (c *ChannelPair) serve() (err error) {
 			err = errChannelPanicked
 		}
 	}()
-	defer closeOnPanic(c.logger.System, c.close)
+	defer closeOnPanic(c.logger.System, c.abort)
 
 	logger := c.logger
 
@@ -137,9 +137,8 @@ func (c *ChannelPair) serve() (err error) {
 	sourceEOFTrigger := make(chan RequestHandlerFlushTrigger, 1)
 	sourceRequestHandler := &RequestHandler{
 		logger:            c.logger,
-		sshChannelCtx:     c.sshChannelCtx,
-		source:            c.sshChannelCtx.sourceLabel,
-		close:             c.close,
+		sshRequestCtx:     &sshRequestContext{sshChannelContext: c.sshChannelCtx, source: c.sshChannelCtx.sourceLabel},
+		abort:             c.abort,
 		flushTrigger:      sourceEOFTrigger,
 		sourceRequestChan: c.source.requests,
 		targetChannel:     c.target.ch,
@@ -172,9 +171,8 @@ func (c *ChannelPair) serve() (err error) {
 	targetEOFTrigger := make(chan RequestHandlerFlushTrigger, 1)
 	targetRequestHandler := &RequestHandler{
 		logger:            c.logger,
-		sshChannelCtx:     c.sshChannelCtx,
-		source:            c.sshChannelCtx.targetLabel,
-		close:             c.close,
+		sshRequestCtx:     &sshRequestContext{sshChannelContext: c.sshChannelCtx, source: c.sshChannelCtx.targetLabel},
+		abort:             c.abort,
 		flushTrigger:      targetEOFTrigger,
 		sourceRequestChan: c.target.requests,
 		targetChannel:     c.source.ch,
@@ -192,6 +190,8 @@ func (c *ChannelPair) serve() (err error) {
 			logger.System.Debug("Source session started", zap.String("command", command))
 			asciinemaHeader.Command = command
 		case <-time.After(c.sessionStartTimeout):
+			c.close()
+
 			return errSessionStartTimeout
 		}
 	}
@@ -224,7 +224,7 @@ func (c *ChannelPair) serve() (err error) {
 
 	copier := &BidirectionalCopier{
 		logger: logger.System,
-		close:  c.close,
+		abort:  c.abort,
 		SourceToTarget: ChannelCopyPair{
 			logger:          logger.System,
 			Src:             c.source.ch,
@@ -250,10 +250,13 @@ func (c *ChannelPair) serve() (err error) {
 	return copier.start()
 }
 
-// close closes both channel ends after a goroutine serving them panicked.
-func (c *ChannelPair) close() {
+// abort closes both channel ends after a goroutine serving them panicked.
+func (c *ChannelPair) abort() {
 	c.panicked.Store(true)
+	c.close()
+}
 
+func (c *ChannelPair) close() {
 	_ = c.source.ch.Close()
 	_ = c.target.ch.Close()
 }
