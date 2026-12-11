@@ -255,8 +255,9 @@ func (h *RequestHandler) handleRequests() SessionSignals {
 	}
 
 	go func() {
-		defer closeOnPanic(h.logger.System, h.close)
 		defer close(sessionSignals.finished)
+		// Runs before finished closes, so serve() sees the pair marked panicked.
+		defer closeOnPanic(h.logger.System, h.close)
 
 		for {
 			select {
