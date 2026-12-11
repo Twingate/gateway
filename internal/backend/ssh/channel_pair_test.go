@@ -699,6 +699,23 @@ func TestChannelPair_SessionPtyExecRecording(t *testing.T) {
 	assert.Equal(t, "terminal-output", state.output)
 }
 
+func TestChannelPair_SessionRejectedPtyExecNoRecording(t *testing.T) {
+	// An upstream sshd with "PermitTTY no" rejects the pty-req, so the exec runs without a pty.
+	channels := newProxyChannels(t, "session")
+	done := channels.serve(t)
+
+	channels.sendRequestRejected(
+		t,
+		requestTypePty,
+		ssh.Marshal(ptyReq{Term: "xterm", WidthColumns: 80, HeightRows: 24}),
+	)
+	channels.sendRequestAwaitReply(t, requestTypeExec, ssh.Marshal(execReq{Command: "bash"}))
+
+	channels.close(t, done)
+
+	assert.Equal(t, recorderState{}, channels.recorder.state())
+}
+
 func TestChannelPair_SessionNonShellNoRecording(t *testing.T) {
 	tests := []struct {
 		name    string
