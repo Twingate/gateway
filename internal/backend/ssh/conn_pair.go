@@ -5,7 +5,6 @@ package ssh
 
 import (
 	"errors"
-	"maps"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -15,6 +14,8 @@ import (
 
 	"gateway/internal/logging"
 )
+
+var errConnectionPanicked = errors.New("connection goroutine panicked")
 
 const (
 	labelDownstream = "downstream"
@@ -117,6 +118,9 @@ type ConnPair struct {
 	// Counter for opened channels
 	channelCount atomic.Int32
 
+	// Whether a goroutine serving the connection panicked
+	panicked atomic.Bool
+
 	// Wait group for all channel pairs to be finished
 	wg sync.WaitGroup
 }
@@ -140,56 +144,54 @@ func (c *ConnPair) ChannelsOpened() int {
 	return int(c.channelCount.Load())
 }
 
-func (c *ConnPair) serve() {
+func (c *ConnPair) serve() error {
 	// When either side closes, close the other to unblock all ranging goroutines.
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.Audit, c.close)
+		defer closeOnPanic(c.logger.System, c.abort)
 
 		_ = c.downstream.conn.Wait()
 
 		if err := c.upstream.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			c.logger.Audit.Debug("Failed to close upstream connection", zap.Error(err))
+			c.logger.System.Debug("Failed to close upstream connection", zap.Error(err))
 		}
 	})
 
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.Audit, c.close)
+		defer closeOnPanic(c.logger.System, c.abort)
 
 		_ = c.upstream.conn.Wait()
 
 		if err := c.downstream.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			c.logger.Audit.Debug("Failed to close downstream connection", zap.Error(err))
+			c.logger.System.Debug("Failed to close downstream connection", zap.Error(err))
 		}
 	})
 
 	// Forward global requests in both directions
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.Audit, c.close)
+		defer closeOnPanic(c.logger.System, c.abort)
 
 		c.handleGlobalRequests(
 			c.downstream.requests,
 			c.upstream.conn,
 			disallowedDownstreamGlobalRequests,
 			labelDownstream,
-			labelUpstream,
 		)
 	})
 
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.Audit, c.close)
+		defer closeOnPanic(c.logger.System, c.abort)
 
 		c.handleGlobalRequests(
 			c.upstream.requests,
 			c.downstream.conn,
 			disallowedUpstreamGlobalRequests,
 			labelUpstream,
-			labelDownstream,
 		)
 	})
 
 	// Forward channels in both directions
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.Audit, c.close)
+		defer closeOnPanic(c.logger.System, c.abort)
 
 		c.forwardChannels(
 			c.downstream.channels,
@@ -201,7 +203,7 @@ func (c *ConnPair) serve() {
 	})
 
 	c.wg.Go(func() {
-		defer closeOnPanic(c.logger.Audit, c.close)
+		defer closeOnPanic(c.logger.System, c.abort)
 
 		c.forwardChannels(
 			c.upstream.channels,
@@ -213,6 +215,12 @@ func (c *ConnPair) serve() {
 	})
 
 	c.wg.Wait()
+
+	if c.panicked.Load() {
+		return errConnectionPanicked
+	}
+
+	return nil
 }
 
 func (c *ConnPair) forwardChannels(
@@ -224,19 +232,19 @@ func (c *ConnPair) forwardChannels(
 	for newChannel := range channels {
 		channelType := newChannel.ChannelType()
 
-		extra, parseErr := channelOpenExtra(channelType, newChannel.ExtraData())
-		sshChannelCtx := newSSHChannelContext(c.sshCtx, channelType, source, target, extra)
-		logger := c.logger.Audit.With(zap.Any("ssh", sshChannelCtx.baseFields()))
-
-		if parseErr != nil {
-			logger.Error("Failed to parse channel open", zap.Error(parseErr))
+		openFields, err := channelOpenFields(channelType, newChannel.ExtraData())
+		if err != nil {
+			c.logger.System.Error("Failed to parse channel open", zap.Error(err))
 		}
 
+		sshChannelCtx := newSSHChannelContext(c.sshCtx, channelType, source, target, openFields)
+		rejectedFields := sshChannelCtx.sshFields(sshChannelCtx.channelFields(zap.String(fieldStatus, "rejected")))
+
 		if disallowedTypes[channelType] {
-			logger.Warn("SSH channel rejected")
+			c.logger.Audit.Error("ssh.channel", rejectedFields, zap.String(fieldError, "disallowed_type"))
 
 			if err := newChannel.Reject(ssh.Prohibited, "channel type not allowed"); err != nil {
-				logger.Error("Failed to reject channel", zap.Error(err))
+				c.logger.System.Error("Failed to reject channel", zap.Error(err))
 			}
 
 			continue
@@ -244,10 +252,11 @@ func (c *ConnPair) forwardChannels(
 
 		targetChannel, targetRequests, err := targetConn.OpenChannel(channelType, newChannel.ExtraData())
 		if err != nil {
-			logger.Error("Failed to open target channel", zap.Error(err))
+			c.logger.System.Error("Failed to open target channel", zap.Error(err))
+			c.logger.Audit.Error("ssh.channel", rejectedFields, zap.String(fieldError, "open_failed"))
 
 			if err := newChannel.Reject(ssh.ConnectionFailed, "failed to open target channel"); err != nil {
-				logger.Error("Failed to reject source channel", zap.Error(err))
+				c.logger.System.Error("Failed to reject source channel", zap.Error(err))
 			}
 
 			continue
@@ -255,10 +264,11 @@ func (c *ConnPair) forwardChannels(
 
 		sourceChannel, sourceRequests, err := newChannel.Accept()
 		if err != nil {
-			logger.Error("Failed to accept source channel", zap.Error(err))
+			c.logger.System.Error("Failed to accept source channel", zap.Error(err))
+			c.logger.Audit.Error("ssh.channel", rejectedFields, zap.String(fieldError, "open_failed"))
 
 			if err := targetChannel.Close(); err != nil {
-				logger.Error("Failed to close target channel", zap.Error(err))
+				c.logger.System.Error("Failed to close target channel", zap.Error(err))
 			}
 
 			go ssh.DiscardRequests(targetRequests)
@@ -268,7 +278,10 @@ func (c *ConnPair) forwardChannels(
 
 		c.channelCount.Add(1)
 
-		logger.Info("SSH channel opened")
+		c.logger.Audit.Info(
+			"ssh.channel",
+			sshChannelCtx.sshFields(sshChannelCtx.channelFields(zap.String(fieldStatus, "opened"))),
+		)
 
 		channelPair := NewChannelPair(
 			c.logger,
@@ -280,12 +293,29 @@ func (c *ConnPair) forwardChannels(
 		)
 
 		c.wg.Go(func() {
-			// A panic closes both channel ends, so a dead serving goroutine cannot leave the
-			// pair half-open.
-			defer closeOnPanic(c.logger.Audit, channelPair.close)
+			closedFields := sshChannelCtx.sshFields(sshChannelCtx.channelFields(zap.String(fieldStatus, "closed")))
 
-			channelPair.serve()
-			logger.Info("SSH channel closed")
+			err := channelPair.serve()
+			if err == nil {
+				c.logger.Audit.Info("ssh.channel", closedFields)
+
+				return
+			}
+
+			var reason string
+
+			switch {
+			case errors.Is(err, errChannelPanicked):
+				reason = "internal_error"
+			case errors.Is(err, errSessionStartTimeout):
+				reason = "session_start_timeout"
+			case errors.Is(err, errRecordingFailed):
+				reason = "recording_failed"
+			default:
+				reason = "relay_failed"
+			}
+
+			c.logger.Audit.Error("ssh.channel", closedFields, zap.String(fieldError, reason))
 		})
 	}
 }
@@ -294,10 +324,10 @@ func (c *ConnPair) handleGlobalRequests(
 	requests <-chan *ssh.Request,
 	dst ssh.Conn,
 	disallowedTypes map[string]bool,
-	source, target string,
+	source string,
 ) {
 	for req := range requests {
-		c.handleGlobalRequest(req, dst, disallowedTypes, source, target)
+		c.handleGlobalRequest(req, dst, disallowedTypes, source)
 	}
 }
 
@@ -305,13 +335,12 @@ func (c *ConnPair) handleGlobalRequest(
 	req *ssh.Request,
 	dst ssh.Conn,
 	disallowedTypes map[string]bool,
-	source, target string,
+	source string,
 ) {
-	accepted, replyPayload := c.forwardGlobalRequest(req, dst, disallowedTypes, source, target)
+	accepted, replyPayload := c.forwardGlobalRequest(req, dst, disallowedTypes, source)
 
 	if err := req.Reply(accepted, replyPayload); err != nil {
-		c.logger.Audit.Error("Failed to reply to global request",
-			zap.Any("ssh", c.sshCtx.withGlobalRequest(req.Type, source, target, nil)), zap.Error(err))
+		c.logger.System.Error("Failed to reply to global request", zap.Error(err))
 	}
 }
 
@@ -320,65 +349,76 @@ func (c *ConnPair) forwardGlobalRequest(
 	req *ssh.Request,
 	dst ssh.Conn,
 	disallowedTypes map[string]bool,
-	source, target string,
+	source string,
 ) (accepted bool, replyPayload []byte) {
-	extra, parseErr := globalRequestLogFields(req.Type, req.Payload)
-
-	// logger derives the fields on each call so every log line carries the detail accumulated
-	// in extra so far.
-	logger := func() *zap.Logger {
-		return c.logger.Audit.With(zap.Any("ssh", c.sshCtx.withGlobalRequest(req.Type, source, target, extra)))
-	}
-
+	detailFields, parseErr := globalRequestLogFields(req.Type, req.Payload)
 	if parseErr != nil {
-		logger().Error("Failed to parse global request", zap.Error(parseErr))
+		c.logger.System.Error("Failed to parse global request", zap.Error(parseErr))
 	}
 
 	if disallowedTypes[req.Type] {
-		logger().Warn("SSH global request rejected")
+		c.logger.Audit.Error(
+			"ssh.global_request",
+			c.sshCtx.sshFields(requestFields(fieldGlobalRequest, req.Type, source, detailFields...)),
+			zap.String(fieldError, "disallowed_type"),
+		)
 
 		return false, nil
 	}
 
 	accepted, replyPayload, err := dst.SendRequest(req.Type, req.WantReply, req.Payload)
 	if err != nil {
-		logger().Error("Failed to forward global request", zap.Error(err))
+		c.logger.System.Error("Failed to forward global request", zap.Error(err))
+		c.logger.Audit.Error(
+			"ssh.global_request",
+			c.sshCtx.sshFields(requestFields(fieldGlobalRequest, req.Type, source, detailFields...)),
+			zap.String(fieldError, "forward_failed"),
+		)
 
 		return false, nil
 	}
 
 	// SendRequest's accepted result is meaningless when no reply was asked for.
 	if req.WantReply {
-		extra["accepted"] = accepted
+		detailFields = append(detailFields, zap.Bool(fieldAccepted, accepted))
 	}
 
 	if accepted {
 		replyFields, err := globalRequestReplyLogFields(req.Type, replyPayload)
 		if err != nil {
-			logger().Error("Failed to parse global request reply", zap.Error(err))
+			c.logger.System.Error("Failed to parse global request reply", zap.Error(err))
 		}
 
-		maps.Copy(extra, replyFields)
+		detailFields = append(detailFields, replyFields...)
 	}
 
-	logger().Info("SSH global request")
+	c.logger.Audit.Info(
+		"ssh.global_request",
+		c.sshCtx.sshFields(requestFields(fieldGlobalRequest, req.Type, source, detailFields...)),
+	)
 
 	return accepted, replyPayload
 }
 
+// abort closes both connections after a goroutine serving them panicked.
+func (c *ConnPair) abort() {
+	c.panicked.Store(true)
+	c.close()
+}
+
 func (c *ConnPair) close() {
 	if err := c.downstream.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-		c.logger.Audit.Error("Failed to close downstream connection", zap.Error(err))
+		c.logger.System.Error("Failed to close downstream connection", zap.Error(err))
 	}
 
 	if err := c.upstream.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-		c.logger.Audit.Error("Failed to close upstream connection", zap.Error(err))
+		c.logger.System.Error("Failed to close upstream connection", zap.Error(err))
 	}
 }
 
-// channelOpenExtra returns the forwarding details parsed from a direct-tcpip or forwarded-tcpip
-// channel open payload for audit logging; the map is empty for other channel types.
-func channelOpenExtra(channelType string, payload []byte) (map[string]any, error) {
+// channelOpenFields returns the forwarding details parsed from a direct-tcpip or forwarded-tcpip
+// channel open payload for audit logging; it returns no fields for other channel types.
+func channelOpenFields(channelType string, payload []byte) ([]zap.Field, error) {
 	switch channelType {
 	case channelTypeDirectTCPIP, channelTypeForwardedTCPIP:
 		var open tcpipChannelOpen
@@ -386,44 +426,43 @@ func channelOpenExtra(channelType string, payload []byte) (map[string]any, error
 			return nil, err
 		}
 
-		return map[string]any{
-			"destination_address": open.DestAddr,
-			"destination_port":    open.DestPort,
-			"originator_address":  open.OrigAddr,
-			"originator_port":     open.OrigPort,
+		return []zap.Field{
+			zap.String(fieldDestinationAddress, open.DestAddr),
+			zap.Uint32(fieldDestinationPort, open.DestPort),
+			zap.String(fieldOriginatorAddress, open.OrigAddr),
+			zap.Uint32(fieldOriginatorPort, open.OrigPort),
 		}, nil
 	default:
-		return map[string]any{}, nil
+		return nil, nil
 	}
 }
 
 // globalRequestLogFields returns the type-specific audit-log fields parsed from a global
-// request payload; the map is empty for request types with no auditable detail. The map is
-// non-nil even on a parse error, so the caller can keep accumulating detail into it.
-func globalRequestLogFields(reqType string, payload []byte) (map[string]any, error) {
+// request payload; it returns no fields for request types with no auditable detail.
+func globalRequestLogFields(reqType string, payload []byte) ([]zap.Field, error) {
 	switch reqType {
 	case globalRequestTCPIPForward, globalRequestCancelTCPIPForward:
 		var fwd tcpipForwardReq
 		if err := ssh.Unmarshal(payload, &fwd); err != nil {
-			return map[string]any{}, err
+			return nil, err
 		}
 
-		return map[string]any{
-			"bind_address": fwd.BindAddr,
-			"bind_port":    fwd.BindPort,
+		return []zap.Field{
+			zap.String(fieldBindAddress, fwd.BindAddr),
+			zap.Uint32(fieldBindPort, fwd.BindPort),
 		}, nil
 	default:
-		return map[string]any{}, nil
+		return nil, nil
 	}
 }
 
 // globalRequestReplyLogFields returns the type-specific audit-log fields parsed from an accepted
-// global request's reply payload; the map is empty for request types with no reply-derived detail.
-func globalRequestReplyLogFields(reqType string, payload []byte) (map[string]any, error) {
+// global request's reply payload; it returns no fields for request types with no reply-derived detail.
+func globalRequestReplyLogFields(reqType string, payload []byte) ([]zap.Field, error) {
 	switch reqType {
 	case globalRequestTCPIPForward:
 		if len(payload) == 0 {
-			return map[string]any{}, nil
+			return nil, nil
 		}
 
 		var reply tcpipForwardReply
@@ -431,8 +470,8 @@ func globalRequestReplyLogFields(reqType string, payload []byte) (map[string]any
 			return nil, err
 		}
 
-		return map[string]any{"allocated_port": reply.BoundPort}, nil
+		return []zap.Field{zap.Uint32(fieldAllocatedPort, reply.BoundPort)}, nil
 	default:
-		return map[string]any{}, nil
+		return nil, nil
 	}
 }

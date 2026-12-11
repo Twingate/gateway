@@ -43,14 +43,21 @@ type ChannelCopyPair struct {
 	closeTimeout time.Duration
 }
 
-func (c *ChannelCopyPair) copy() {
+// copy relays Src to Dst, then tears the channel down, and returns the error that ended the relay.
+func (c *ChannelCopyPair) copy() error {
 	var reader io.Reader = c.Src
 	if c.Tap != nil {
 		reader = io.TeeReader(reader, c.Tap)
 	}
 
-	if _, err := io.Copy(c.Dst, reader); err != nil && !errors.Is(err, io.EOF) {
-		c.logger.Error("io.Copy error", zap.Error(err))
+	_, copyErr := io.Copy(c.Dst, reader)
+	if errors.Is(copyErr, io.EOF) {
+		// Writing to a channel the other side already closed ends the relay normally.
+		copyErr = nil
+	}
+
+	if copyErr != nil {
+		c.logger.Error("io.Copy error", zap.Error(copyErr))
 	}
 
 	// No more data to copy from Src, begin teardown logic
@@ -114,35 +121,41 @@ func (c *ChannelCopyPair) copy() {
 	}
 
 	c.logger.Debug("Channel fully closed")
+
+	return copyErr
 }
 
 type BidirectionalCopier struct {
 	logger         *zap.Logger
 	SourceToTarget ChannelCopyPair
 	TargetToSource ChannelCopyPair
+
+	// abort closes both channel ends after a copy direction panicked.
+	abort func()
 }
 
-func (c *BidirectionalCopier) start() {
-	var wg sync.WaitGroup
+// start relays both directions until they finish and returns the errors that ended them.
+func (c *BidirectionalCopier) start() error {
+	var (
+		wg                   sync.WaitGroup
+		sourceErr, targetErr error
+	)
 
 	// Either direction panicking closes both channel ends, so a dead copy direction cannot
 	// leave the other blocked.
 	wg.Go(func() {
-		defer closeOnPanic(c.logger, c.close)
+		defer closeOnPanic(c.logger, c.abort)
 
-		c.SourceToTarget.copy()
+		sourceErr = c.SourceToTarget.copy()
 	})
 	wg.Go(func() {
-		defer closeOnPanic(c.logger, c.close)
+		defer closeOnPanic(c.logger, c.abort)
 
-		c.TargetToSource.copy()
+		targetErr = c.TargetToSource.copy()
 	})
 
 	// Wait for both directions to finish
 	wg.Wait()
-}
 
-func (c *BidirectionalCopier) close() {
-	_ = c.SourceToTarget.Src.Close()
-	_ = c.SourceToTarget.Dst.Close()
+	return errors.Join(sourceErr, targetErr)
 }

@@ -4,7 +4,11 @@
 package ssh
 
 import (
+	"bytes"
+	"encoding/json/v2"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,7 +18,9 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/crypto/ssh"
 
+	gatewayconfig "gateway/internal/config"
 	"gateway/internal/logging"
+	"gateway/internal/token"
 	"gateway/internal/util/testutil"
 )
 
@@ -99,7 +105,7 @@ func TestConnPair_LogsChannelForwardingDetails(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+			logger := logging.Logger{System: zap.New(core), Audit: zap.New(core), Session: zap.NewNop()}
 			conns := newProxyConnsWithLogger(t, logger)
 			done := conns.serve(t)
 
@@ -111,8 +117,7 @@ func TestConnPair_LogsChannelForwardingDetails(t *testing.T) {
 			openChannel(t, opener, acceptor, tt.channelType, tt.extraData)
 			conns.close(t, done)
 
-			channelField, isMap := observedSSHField(t, logs, "SSH channel opened")["channel"].(map[string]any)
-			require.True(t, isMap)
+			channelField := observedChannelField(t, logs, "opened")
 
 			if tt.wantFields == nil {
 				assert.NotEmpty(t, logs.FilterMessage("Failed to parse channel open").All())
@@ -203,6 +208,85 @@ func TestConnPair_TargetOpenChannelFailure(t *testing.T) {
 	assert.Zero(t, conns.pair.ChannelsOpened())
 }
 
+func TestConnPair_ChannelAuditLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+
+	logger, err := logging.New(gatewayconfig.LogConfig{
+		Audit: gatewayconfig.LogAuditConfig{
+			Output: gatewayconfig.LogOutputConfig{File: &gatewayconfig.LogFileOutputConfig{Path: path}},
+		},
+	})
+	require.NoError(t, err)
+
+	claims := &token.GATClaims{
+		Resource: token.Resource{ID: "resource-1", Type: token.ResourceTypeSSH, Address: "ssh.acme.int"},
+	}
+	logger.Audit = logger.Audit.With(logging.ConnFields("test-conn-id", claims)...)
+
+	conns := newProxyConnsWithLogger(t, logger)
+	done := conns.serve(t)
+
+	openPayload := ssh.Marshal(&tcpipChannelOpen{
+		DestAddr: "internal.acme.int",
+		DestPort: 5432,
+		OrigAddr: "192.0.2.10",
+		OrigPort: 43210,
+	})
+	openChannel(t, conns.client, conns.server, channelTypeDirectTCPIP, openPayload)
+	conns.close(t, done)
+	require.NoError(t, logger.Audit.Sync())
+
+	content, err := os.ReadFile(path) //nolint:gosec // G304: the audit log this test wrote to its temp directory
+	require.NoError(t, err)
+
+	var opened map[string]any
+
+	for line := range bytes.Lines(content) {
+		var fields map[string]any
+
+		// encoding/json/v2 rejects a key that appears twice in a line.
+		require.NoError(t, json.Unmarshal(line, &fields))
+
+		sshField, _ := fields["ssh"].(map[string]any)
+		if channelField, _ := sshField["channel"].(map[string]any); channelField["status"] == "opened" {
+			opened = fields
+		}
+	}
+
+	require.NotNil(t, opened)
+	delete(opened, "ts")
+
+	sshField, _ := opened["ssh"].(map[string]any)
+	channelField, _ := sshField["channel"].(map[string]any)
+	assert.NotEmpty(t, channelField["id"])
+	delete(channelField, "id")
+
+	assert.Equal(t, map[string]any{
+		"category": "audit",
+		"event":    "ssh.channel",
+		"version":  "1",
+		"conn_id":  "test-conn-id",
+		"user":     map[string]any{"id": "", "username": "", "groups": []any{}},
+		"device":   map[string]any{"id": ""},
+		"resource": map[string]any{"id": "resource-1", "type": "SSH", "address": "ssh.acme.int"},
+		"ssh": map[string]any{
+			"session_id":     "test-conn",
+			"client_version": "SSH-2.0-client",
+			"server_version": "SSH-2.0-server",
+			"username":       "testuser",
+			"channel": map[string]any{
+				"type":                "direct-tcpip",
+				"source":              "downstream",
+				"destination_address": "internal.acme.int",
+				"destination_port":    float64(5432),
+				"originator_address":  "192.0.2.10",
+				"originator_port":     float64(43210),
+				"status":              "opened",
+			},
+		},
+	}, opened)
+}
+
 func TestConnPair_SourceAcceptFailure(t *testing.T) {
 	// A source Accept() fails only on a dead transport, which a serving pair cannot produce, so
 	// this drives forwardChannels directly with a dead source channel over a live upstream that
@@ -224,7 +308,10 @@ func TestConnPair_SourceAcceptFailure(t *testing.T) {
 		t.Fatal("target channel was never opened")
 	}
 
-	assert.NotEmpty(t, logs.FilterMessage("Failed to accept source channel").All())
+	channelLogs := logs.FilterMessage("ssh.channel").All()
+	require.Len(t, channelLogs, 1)
+	assert.Equal(t, "open_failed", channelLogs[0].ContextMap()["error"])
+	assert.NotEmpty(t, observedChannelField(t, logs, "rejected"))
 	assert.Zero(t, pair.ChannelsOpened(), "a failed accept must not count as an opened channel")
 }
 
@@ -365,7 +452,7 @@ func TestConnPair_LogsGlobalRequestForwardingDetails(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+			logger := logging.Logger{System: zap.New(core), Audit: zap.New(core), Session: zap.NewNop()}
 			conns := newProxyConnsWithLogger(t, logger)
 			done := conns.serve(t)
 
@@ -380,7 +467,7 @@ func TestConnPair_LogsGlobalRequestForwardingDetails(t *testing.T) {
 
 			conns.close(t, done)
 
-			requestField, isMap := observedSSHField(t, logs, "SSH global request")["global_request"].(map[string]any)
+			requestField, isMap := observedSSHField(t, logs, "ssh.global_request")["global_request"].(map[string]any)
 			require.True(t, isMap)
 
 			if tt.wantFields == nil {
@@ -412,7 +499,11 @@ func TestConnPair_LogsRejectedGlobalRequestDetails(t *testing.T) {
 
 	conns.close(t, done)
 
-	requestField, isMap := observedSSHField(t, logs, "SSH global request rejected")["global_request"].(map[string]any)
+	rejectedLogs := logs.FilterMessage("ssh.global_request").All()
+	require.Len(t, rejectedLogs, 1)
+	assert.Equal(t, "disallowed_type", rejectedLogs[0].ContextMap()["error"])
+
+	requestField, isMap := observedSSHField(t, logs, "ssh.global_request")["global_request"].(map[string]any)
 	require.True(t, isMap)
 	assert.Subset(t, requestField, map[string]any{
 		"bind_address": "0.0.0.0",
@@ -487,13 +578,16 @@ func TestConnPair_GlobalRequestSendError(t *testing.T) {
 
 	logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
 	pair := NewConnPair(logger, testSSHContext, *proxyDownstream, *proxyUpstream, &defaultSessionRecorderFactory{})
-	pair.handleGlobalRequests(requests, proxyUpstream.conn, nil, labelDownstream, labelUpstream)
+	pair.handleGlobalRequests(requests, proxyUpstream.conn, nil, labelDownstream)
 
 	// The failed forward is logged and the origin gets a failure reply.
 	ok, _, err := awaitReply(t)
 	require.NoError(t, err)
 	assert.False(t, ok, "the origin must get a failure reply when the forward fails")
-	assert.NotEmpty(t, logs.FilterMessage("Failed to forward global request").All())
+
+	forwardLogs := logs.FilterMessage("ssh.global_request").All()
+	require.Len(t, forwardLogs, 1)
+	assert.Equal(t, "forward_failed", forwardLogs[0].ContextMap()["error"])
 }
 
 func TestConnPair_CrossClose(t *testing.T) {
@@ -527,7 +621,7 @@ func TestConnPair_CrossClose(t *testing.T) {
 
 func TestConnPair_ServePanicClosesConnections(t *testing.T) {
 	// A panic in one of serve's goroutines must tear down both connections rather than leave
-	// the pair half-alive with a dead forwarder, and serve() must still return.
+	// the pair half-alive with a dead forwarder, and serve() must still return and report it.
 	client, proxyDownstream := sshPipe(t)
 	proxyUpstream, server := sshPipe(t)
 
@@ -537,16 +631,15 @@ func TestConnPair_ServePanicClosesConnections(t *testing.T) {
 	downstream := connection{conn: proxyDownstream.conn, channels: channels, requests: proxyDownstream.requests}
 	pair := NewConnPair(newTestLogger(t), testSSHContext, downstream, *proxyUpstream, &defaultSessionRecorderFactory{})
 
-	done := make(chan struct{})
+	done := make(chan error, 1)
 
 	go func() {
-		pair.serve()
-		close(done)
+		done <- pair.serve()
 	}()
 
 	assertConnClosed(t, client.conn)
 	assertConnClosed(t, server.conn)
-	waitDone(t, done)
+	require.ErrorIs(t, waitErr(t, done), errConnectionPanicked)
 }
 
 func TestConnPair_CloseErrors(t *testing.T) {
@@ -631,7 +724,7 @@ func TestConnPair_CloseErrors(t *testing.T) {
 				done := make(chan struct{})
 
 				go func() {
-					pair.serve()
+					assert.NoError(t, pair.serve())
 					close(done)
 				}()
 
@@ -660,7 +753,7 @@ func TestConnPair_CloseErrors(t *testing.T) {
 				done := make(chan struct{})
 
 				go func() {
-					pair.serve()
+					assert.NoError(t, pair.serve())
 					close(done)
 				}()
 
@@ -715,7 +808,7 @@ func TestConnPair_CloseErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+			logger := logging.Logger{System: zap.New(core), Audit: zap.New(core), Session: zap.NewNop()}
 
 			tt.run(t, logger)
 
@@ -771,7 +864,7 @@ func (p *proxyConns) serve(t *testing.T) <-chan struct{} {
 	done := make(chan struct{})
 
 	go func() {
-		p.pair.serve()
+		assert.NoError(t, p.pair.serve())
 		close(done)
 	}()
 

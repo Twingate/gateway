@@ -4,8 +4,11 @@
 package ssh
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -17,6 +20,12 @@ import (
 )
 
 const defaultSessionStartTimeout = 10 * time.Second
+
+var (
+	errSessionStartTimeout = errors.New("session did not start in time")
+	errRecordingFailed     = errors.New("failed to record the session")
+	errChannelPanicked     = errors.New("channel goroutine panicked")
+)
 
 // sessionRecorderFactory creates session recorders.
 type sessionRecorderFactory interface {
@@ -37,10 +46,12 @@ type TerminalOutputRecorder struct {
 	recorder sessionrecorder.Recorder
 }
 
-func (c *TerminalOutputRecorder) Write(p []byte) (n int, err error) {
-	err = c.recorder.WriteOutputEvent(p)
+func (c *TerminalOutputRecorder) Write(p []byte) (int, error) {
+	if err := c.recorder.WriteOutputEvent(p); err != nil {
+		return len(p), fmt.Errorf("%w: %w", errRecordingFailed, err)
+	}
 
-	return len(p), err
+	return len(p), nil
 }
 
 // channel is one end of an open SSH channel: the channel itself plus its incoming
@@ -73,6 +84,9 @@ type ChannelPair struct {
 	channelCloseTimeout time.Duration
 
 	ptyRequestOnce sync.Once
+
+	// Whether a goroutine serving the channel panicked
+	panicked atomic.Bool
 }
 
 // NewChannelPair creates a new ChannelPair with the default timeouts.
@@ -96,10 +110,16 @@ func NewChannelPair(
 	}
 }
 
-func (c *ChannelPair) serve() {
-	field := zap.Any("ssh", c.sshChannelCtx.baseFields())
+// serve relays the channel until it ends and returns why it ended badly, or nil.
+func (c *ChannelPair) serve() (err error) {
+	defer func() {
+		if c.panicked.Load() {
+			err = errChannelPanicked
+		}
+	}()
+	defer closeOnPanic(c.logger.System, c.abort)
+
 	logger := c.logger
-	logger.Audit = logger.Audit.With(field)
 
 	var (
 		rec   sessionrecorder.Recorder
@@ -116,8 +136,9 @@ func (c *ChannelPair) serve() {
 	// Handle the source channel's requests
 	sourceEOFTrigger := make(chan RequestHandlerFlushTrigger, 1)
 	sourceRequestHandler := &RequestHandler{
-		logger:            c.logger.Audit,
-		sshChannelCtx:     c.sshChannelCtx,
+		logger:            c.logger,
+		sshRequestCtx:     &sshRequestContext{sshChannelContext: c.sshChannelCtx, source: c.sshChannelCtx.sourceLabel},
+		abort:             c.abort,
 		flushTrigger:      sourceEOFTrigger,
 		sourceRequestChan: c.source.requests,
 		targetChannel:     c.target.ch,
@@ -140,7 +161,7 @@ func (c *ChannelPair) serve() {
 			}
 
 			if err := r.WriteResizeEvent(int(req.WidthColumns), int(req.HeightRows)); err != nil {
-				logger.Audit.Error("failed to write resize event", zap.Error(err))
+				logger.System.Error("failed to write resize event", zap.Error(err))
 			}
 		},
 	}
@@ -148,10 +169,10 @@ func (c *ChannelPair) serve() {
 
 	// Handle the target channel's requests
 	targetEOFTrigger := make(chan RequestHandlerFlushTrigger, 1)
-	targetChannelCtx := c.sshChannelCtx.reversed()
 	targetRequestHandler := &RequestHandler{
-		logger:            c.logger.Audit,
-		sshChannelCtx:     targetChannelCtx,
+		logger:            c.logger,
+		sshRequestCtx:     &sshRequestContext{sshChannelContext: c.sshChannelCtx, source: c.sshChannelCtx.targetLabel},
+		abort:             c.abort,
 		flushTrigger:      targetEOFTrigger,
 		sourceRequestChan: c.target.requests,
 		targetChannel:     c.source.ch,
@@ -166,12 +187,12 @@ func (c *ChannelPair) serve() {
 		// Wait for session to start from source prior to starting the data copying
 		select {
 		case command = <-sourceSessionSignals.started:
-			logger.Audit.Debug("Source session started", zap.String("command", command))
+			logger.System.Debug("Source session started", zap.String("command", command))
 			asciinemaHeader.Command = command
 		case <-time.After(c.sessionStartTimeout):
-			logger.Audit.Error("Timeout waiting for source session to start")
+			c.close()
 
-			return
+			return errSessionStartTimeout
 		}
 	}
 
@@ -180,7 +201,9 @@ func (c *ChannelPair) serve() {
 	if command == requestTypeShell {
 		recMu.Lock()
 
-		logger.Session = logger.Session.With(field)
+		logger.Session = logger.Session.With(
+			c.sshChannelCtx.sshFields(zap.Dict(fieldChannel, zap.String(fieldID, c.sshChannelCtx.channelID))),
+		)
 		rec = c.recorderFactory.newRecorder(logger.Session)
 
 		recMu.Unlock()
@@ -193,16 +216,17 @@ func (c *ChannelPair) serve() {
 		// in the onPtyRequest() callback on the sourceRequestHandler
 		err := rec.WriteHeader(asciinemaHeader)
 		if err != nil {
-			logger.Audit.Error("failed to write asciinema header", zap.Error(err))
+			logger.System.Error("failed to write asciinema header", zap.Error(err))
 		}
 
 		processor = &TerminalOutputRecorder{recorder: rec}
 	}
 
 	copier := &BidirectionalCopier{
-		logger: logger.Audit,
+		logger: logger.System,
+		abort:  c.abort,
 		SourceToTarget: ChannelCopyPair{
-			logger:          logger.Audit,
+			logger:          logger.System,
 			Src:             c.source.ch,
 			Dst:             c.target.ch,
 			EOFTriggerCh:    sourceEOFTrigger,
@@ -212,7 +236,7 @@ func (c *ChannelPair) serve() {
 		},
 
 		TargetToSource: ChannelCopyPair{
-			logger:          logger.Audit,
+			logger:          logger.System,
 			Src:             c.target.ch,
 			Dst:             c.source.ch,
 			EOFTriggerCh:    targetEOFTrigger,
@@ -223,7 +247,13 @@ func (c *ChannelPair) serve() {
 		},
 	}
 
-	copier.start()
+	return copier.start()
+}
+
+// abort closes both channel ends after a goroutine serving them panicked.
+func (c *ChannelPair) abort() {
+	c.panicked.Store(true)
+	c.close()
 }
 
 func (c *ChannelPair) close() {
