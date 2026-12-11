@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -51,53 +50,83 @@ func AssertGetPods(t *testing.T, output []byte) {
 	assert.Equal(t, "test-pod", podList.Items[0].Name)
 }
 
+func filterHTTPLogs(logs *observer.ObservedLogs, url string) []observer.LoggedEntry {
+	return logs.Filter(func(entry observer.LoggedEntry) bool {
+		httpFields, ok := entry.ContextMap()["http"].(map[string]any)
+
+		return ok && httpFields["url"] == url
+	}).All()
+}
+
 func AssertLogsForREST(
 	t *testing.T,
 	logs *observer.ObservedLogs,
 	expectedURL string,
-	expectedUser map[string]any,
+	expectedUser, expectedResource map[string]any,
 	expectedStatusCode int,
 ) {
 	t.Helper()
 
-	expectedLogs := logs.FilterField(zap.String("url", expectedURL)).All()
-	assert.Len(t, expectedLogs, 1, "expected 1 log for URL %s, user %v", expectedURL, expectedUser)
+	expectedLogs := filterHTTPLogs(logs, expectedURL)
+	require.Len(t, expectedLogs, 2, "expected 2 logs for URL %s, user %v", expectedURL, expectedUser)
 
-	firstLog := expectedLogs[0]
-	assert.Equal(t, "API request completed", firstLog.Message)
-	assert.Equal(t, expectedUser, firstLog.ContextMap()["user"])
-	assert.Subset(t, firstLog.ContextMap()["response"], map[string]any{"status_code": expectedStatusCode})
+	requestLog := expectedLogs[0]
+	assert.Equal(t, "http.request", requestLog.Message)
+	assert.Equal(t, expectedUser, requestLog.ContextMap()["user"])
+	assert.Equal(t, expectedResource, requestLog.ContextMap()["resource"])
+
+	responseLog := expectedLogs[1]
+	assert.Equal(t, "http.response", responseLog.Message)
+	assert.Equal(t, expectedUser, responseLog.ContextMap()["user"])
+	assert.Equal(t, expectedResource, responseLog.ContextMap()["resource"])
+	assert.Subset(t, responseLog.ContextMap()["http"], map[string]any{"status_code": int64(expectedStatusCode)})
 }
 
 func AssertLogsForExecOrAttach(
 	t *testing.T,
 	logs *observer.ObservedLogs,
 	expectedURL string,
-	expectedUser map[string]any,
+	expectedUser, expectedResource map[string]any,
 	expectedAsciicastHeader sessionrecorder.AsciicastHeader,
 	expectedAsciicastEvents []string,
 ) {
 	t.Helper()
 
-	expectedLogs := logs.FilterField(zap.String("url", expectedURL)).All()
-	assert.Len(t, expectedLogs, 2, "expected 2 logs for URL %s, user %v", expectedURL, expectedUser)
+	expectedLogs := filterHTTPLogs(logs, expectedURL)
+	require.Len(t, expectedLogs, 3, "expected 3 logs for URL %s, user %v", expectedURL, expectedUser)
 
-	firstLog := expectedLogs[0]
-	assert.Equal(t, logging.SessionLoggerName, firstLog.LoggerName)
-	assert.Equal(t, expectedUser, firstLog.ContextMap()["user"])
+	requestLog := expectedLogs[0]
+	assert.Equal(t, "http.request", requestLog.Message)
+	assert.Equal(t, expectedUser, requestLog.ContextMap()["user"])
+	assert.Equal(t, expectedResource, requestLog.ContextMap()["resource"])
+
+	// The response is logged at the upgrade, before the session is recorded, with the upstream's headers.
+	responseLog := expectedLogs[1]
+	assert.Equal(t, "http.response", responseLog.Message)
+	assert.Equal(t, expectedUser, responseLog.ContextMap()["user"])
+	assert.Equal(t, expectedResource, responseLog.ContextMap()["resource"])
+	assert.Subset(
+		t,
+		responseLog.ContextMap()["http"],
+		map[string]any{"status_code": int64(http.StatusSwitchingProtocols)},
+	)
+	assert.Contains(t, responseLog.ContextMap()["http"].(map[string]any)["headers"], "Upgrade")
+
+	sessionLog := expectedLogs[2]
+	assert.Equal(t, logging.SessionLoggerName, sessionLog.LoggerName)
+	assert.Equal(t, expectedUser, sessionLog.ContextMap()["user"])
+	assert.Equal(t, expectedResource, sessionLog.ContextMap()["resource"])
 
 	// Validate asciicast header and event
-	asciicast, ok := firstLog.ContextMap()["asciicast"].(string)
+	asciicast, ok := sessionLog.ContextMap()["asciicast"].(string)
 	require.True(t, ok, "asciicast should be a string")
 	assertAsciicast(t, asciicast, expectedAsciicastHeader, expectedAsciicastEvents)
 
-	secondLog := expectedLogs[1]
-	assert.Equal(t, "API request completed", secondLog.Message)
-	assert.Equal(t, expectedUser, secondLog.ContextMap()["user"])
-	assert.Subset(t, secondLog.ContextMap()["response"], map[string]any{"status_code": http.StatusSwitchingProtocols})
-
-	// Request and response logs must have the same request ID
-	assert.Equal(t, firstLog.ContextMap()["request_id"], secondLog.ContextMap()["request_id"])
+	// Request, response and session recording logs must have the same request ID
+	requestID := requestLog.ContextMap()["http"].(map[string]any)["id"]
+	assert.NotEmpty(t, requestID)
+	assert.Equal(t, requestID, responseLog.ContextMap()["http"].(map[string]any)["id"])
+	assert.Equal(t, requestID, sessionLog.ContextMap()["http"].(map[string]any)["id"])
 }
 
 type SSHChannelRequestLog struct {

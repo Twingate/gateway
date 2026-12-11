@@ -107,11 +107,17 @@ func TestKubernetes(t *testing.T) {
 		"username": "alex@acme.com",
 		"groups":   []any{"OnCall", "Engineering"},
 	}
+	expectedResource := map[string]any{
+		"id":      "resource-1",
+		"type":    "KUBERNETES",
+		"address": kindURL.Hostname(),
+	}
 	testutil.AssertLogsForREST(
 		t,
 		logs,
 		"/apis/authentication.k8s.io/v1/selfsubjectreviews",
 		expectedUser,
+		expectedResource,
 		http.StatusCreated,
 	)
 
@@ -135,6 +141,7 @@ func TestKubernetes(t *testing.T) {
 		logs,
 		"/api/v1/namespaces/default/pods/test-pod/exec?command=cat&command=%2Fetc%2Fhostname&container=test-pod&stderr=true&stdout=true",
 		expectedUser,
+		expectedResource,
 		expectedHeader,
 		expectedEvents,
 	)
@@ -169,6 +176,7 @@ func TestKubernetes(t *testing.T) {
 		logs,
 		"/api/v1/namespaces/default/pods/test-pod/attach?container=test-pod&stderr=true&stdout=true",
 		expectedUser,
+		expectedResource,
 		expectedHeader,
 		expectedEvents,
 	)

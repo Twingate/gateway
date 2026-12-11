@@ -5,17 +5,25 @@ package httpproxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json/v2"
+	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"go.uber.org/zap/zaptest/observer"
 
+	"gateway/internal/config"
 	"gateway/internal/frontend"
 	"gateway/internal/logging"
 	"gateway/internal/token"
@@ -27,7 +35,10 @@ type responseRecorder struct {
 }
 
 func (r *responseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return nil, nil, nil
+	conn, peer := net.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, peer) }()
+
+	return conn, bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn)), nil
 }
 
 func TestLoggerFromContext(t *testing.T) {
@@ -47,13 +58,96 @@ func TestLoggerFromContext(t *testing.T) {
 }
 
 func TestAuditMiddleware(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+
+		defer conn.Close()
+
+		_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_ = brw.Flush()
+	}))
+	defer upstream.Close()
+
+	upstreamURL, err := url.Parse(upstream.URL)
+	require.NoError(t, err)
+
+	reverseProxy := NewReverseProxy(
+		func(r *httputil.ProxyRequest) { r.SetURL(upstreamURL) },
+		http.DefaultTransport,
+		zap.NewNop(),
+	)
+
+	user := map[string]any{"id": "user-id-1", "username": "user@acme.com", "groups": []any{"OnCall", "Engineering"}}
+	device := map[string]any{"id": ""}
+	resource := map[string]any{"id": "", "type": "", "address": ""}
+
+	logLine := func(category string, httpFields, fields map[string]any) map[string]any {
+		httpObject := map[string]any{"method": "GET", "url": "/api", "proto": "HTTP/1.1"}
+		maps.Copy(httpObject, httpFields)
+
+		line := map[string]any{
+			"category": category,
+			"conn_id":  "conn-id-1",
+			"user":     user,
+			"device":   device,
+			"resource": resource,
+			"http":     httpObject,
+		}
+		maps.Copy(line, fields)
+
+		return line
+	}
+
+	requestLine := func(fields map[string]any) map[string]any {
+		headers := map[string]any{
+			"Kubectl-Command":     []any{"kubectl exec"},
+			"Connection":          []any{"Upgrade"},
+			"Upgrade":             []any{"websocket"},
+			"Authorization":       []any{"REDACTED"},
+			"Proxy-Authorization": []any{"REDACTED"},
+			"Cookie":              []any{"REDACTED"},
+		}
+		line := logLine(
+			"audit",
+			map[string]any{"headers": headers},
+			map[string]any{"event": "http.request", "version": "1"},
+		)
+		maps.Copy(line, fields)
+
+		return line
+	}
+
+	responseLine := func(statusCode int, fields map[string]any) map[string]any {
+		headers := map[string]any{"Audit-Id": []any{"audit-id-1"}, "Set-Cookie": []any{"REDACTED"}}
+		line := logLine(
+			"audit",
+			map[string]any{"headers": headers, "status_code": float64(statusCode)},
+			map[string]any{"event": "http.response", "version": "1"},
+		)
+		maps.Copy(line, fields)
+
+		return line
+	}
+
+	upgradeResponseLine := logLine(
+		"audit",
+		map[string]any{
+			"headers":     map[string]any{"Connection": []any{"Upgrade"}, "Upgrade": []any{"websocket"}},
+			"status_code": float64(http.StatusSwitchingProtocols),
+		},
+		map[string]any{"event": "http.response", "version": "1"},
+	)
+
+	internalError := map[string]any{"error": "internal_error"}
+	abortedError := map[string]any{"error": "aborted"}
+
 	tests := []struct {
-		name               string
-		handler            http.Handler
-		expectedLogMessage string
-		expectedLogLevel   zapcore.Level
-		expectedStatusCode int
-		expectedPanic      string
+		name    string
+		handler http.Handler
+		want    []map[string]any
 	}{
 		{
 			name: "Normal handler",
@@ -61,31 +155,49 @@ func TestAuditMiddleware(t *testing.T) {
 				w.WriteHeader(http.StatusAccepted)
 				_, _ = w.Write([]byte("Accepted"))
 			}),
-			expectedLogMessage: "API request completed",
-			expectedLogLevel:   zapcore.InfoLevel,
-			expectedStatusCode: http.StatusAccepted,
-			expectedPanic:      "",
+			want: []map[string]any{requestLine(nil), responseLine(http.StatusAccepted, nil)},
 		},
 		{
 			name: "Handler without explicitly setting response header",
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte("Response"))
 			}),
-			expectedLogMessage: "API request completed",
-			expectedLogLevel:   zapcore.InfoLevel,
-			expectedStatusCode: http.StatusOK,
-			expectedPanic:      "",
+			want: []map[string]any{requestLine(nil), responseLine(http.StatusOK, nil)},
+		},
+		{
+			name:    "Handler writing nothing",
+			handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+			want:    []map[string]any{requestLine(nil), responseLine(http.StatusOK, nil)},
 		},
 		{
 			name: "Handler being hijacked",
-			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				hijacker, _ := w.(http.Hijacker)
-				_, _, _ = hijacker.Hijack()
+			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reverseProxy.ServeHTTP(w, r)
+
+				LoggerFromContext(r.Context()).Session.Info("", zap.Int("asciicast_sequence_num", 1))
 			}),
-			expectedLogMessage: "API request completed",
-			expectedLogLevel:   zapcore.InfoLevel,
-			expectedStatusCode: http.StatusSwitchingProtocols,
-			expectedPanic:      "",
+			want: []map[string]any{
+				requestLine(nil),
+				upgradeResponseLine,
+				logLine("session_recording", nil, map[string]any{"asciicast_sequence_num": float64(1), "version": "1"}),
+			},
+		},
+		{
+			name: "Handler panics after being hijacked",
+			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reverseProxy.ServeHTTP(w, r)
+
+				panic("Something went wrong!")
+			}),
+			want: []map[string]any{
+				requestLine(nil),
+				upgradeResponseLine,
+				logLine(
+					"audit",
+					nil,
+					map[string]any{"event": "http.disconnect", "version": "1", "error": "internal_error"},
+				),
+			},
 		},
 		{
 			name: "Handler panics with http.ErrAbortHandler",
@@ -94,27 +206,65 @@ func TestAuditMiddleware(t *testing.T) {
 
 				panic(http.ErrAbortHandler)
 			}),
-			expectedLogMessage: "API request completed",
-			expectedLogLevel:   zapcore.InfoLevel,
-			expectedStatusCode: http.StatusOK,
-			expectedPanic:      "",
+			want: []map[string]any{requestLine(nil), responseLine(http.StatusOK, abortedError)},
 		},
 		{
-			name: "Handler panics with other error",
+			name: "Handler panics with http.ErrAbortHandler before the response starts",
+			handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				panic(http.ErrAbortHandler)
+			}),
+			want: []map[string]any{
+				requestLine(nil),
+				logLine("audit", nil, map[string]any{"event": "http.response", "version": "1", "error": "aborted"}),
+			},
+		},
+		{
+			name: "Handler panics before the response starts",
+			handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				panic("Something went wrong!")
+			}),
+			want: []map[string]any{
+				requestLine(nil),
+				logLine(
+					"audit",
+					nil,
+					map[string]any{"event": "http.response", "version": "1", "error": "internal_error"},
+				),
+			},
+		},
+		{
+			name: "Handler panics after the response starts",
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte("Streaming..."))
 
 				panic("Something went wrong!")
 			}),
-			expectedLogMessage: "API request failed",
-			expectedLogLevel:   zapcore.ErrorLevel,
-			expectedStatusCode: http.StatusOK,
-			expectedPanic:      "Something went wrong!",
+			want: []map[string]any{requestLine(nil), responseLine(http.StatusOK, internalError)},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			reader, writer, err := os.Pipe()
+			require.NoError(t, err)
+
+			stdout := os.Stdout
+			os.Stdout = writer
+
+			t.Cleanup(func() {
+				os.Stdout = stdout
+				_ = writer.Close()
+				_ = reader.Close()
+			})
+
+			output := config.LogOutputConfig{Stdout: &config.LogStandardOutputConfig{}}
+
+			logger, err := logging.New(config.LogConfig{
+				Audit:            config.LogAuditConfig{Output: output},
+				SessionRecording: config.SessionRecordingConfig{Output: output},
+			})
+			require.NoError(t, err)
+
 			claims := &token.GATClaims{
 				User: token.User{
 					ID:       "user-id-1",
@@ -126,6 +276,8 @@ func TestAuditMiddleware(t *testing.T) {
 			ctx := context.WithValue(t.Context(), ConnContextKey{}, conn)
 			request := httptest.NewRequestWithContext(ctx, "GET", "/api", nil)
 			request.Header.Set("Kubectl-Command", "kubectl exec")
+			request.Header.Set("Connection", "Upgrade")
+			request.Header.Set("Upgrade", "websocket")
 			request.Header.Set("Authorization", "Bearer client-token")
 			request.Header.Set("Proxy-Authorization", "Basic cHJveHk6c2VjcmV0")
 			request.Header.Set("Cookie", "session=client-session")
@@ -134,10 +286,6 @@ func TestAuditMiddleware(t *testing.T) {
 			recorder.Header().Set("Audit-Id", "audit-id-1")
 			recorder.Header().Add("Set-Cookie", "session=upstream-session; HttpOnly")
 			recorder.Header().Add("Set-Cookie", "csrf=upstream-csrf")
-
-			core, logs := observer.New(zap.DebugLevel)
-
-			logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
 
 			func() {
 				defer func() {
@@ -151,45 +299,41 @@ func TestAuditMiddleware(t *testing.T) {
 				}).ServeHTTP(recorder, request)
 			}()
 
-			assert.Len(t, logs.All(), 1)
-			log := logs.All()[0]
-			assert.Equal(t, tt.expectedLogLevel, log.Level)
-			assert.Equal(t, tt.expectedLogMessage, log.Message)
+			require.NoError(t, writer.Close())
 
-			logContext := log.ContextMap()
-			assert.Subset(t, logContext, map[string]any{
-				"method":      "GET",
-				"url":         "/api",
-				"proto":       "HTTP/1.1",
-				"remote_addr": request.RemoteAddr,
-				"conn_id":     "conn-id-1",
-				"user": map[string]any{
-					"id":       "user-id-1",
-					"username": "user@acme.com",
-					"groups":   []any{"OnCall", "Engineering"},
-				},
-				"request": map[string]any{
-					"headers": http.Header{
-						"Kubectl-Command":     {"kubectl exec"},
-						"Authorization":       {"REDACTED"},
-						"Proxy-Authorization": {"REDACTED"},
-						"Cookie":              {"REDACTED"},
-					},
-				},
-				"response": map[string]any{
-					"status_code": tt.expectedStatusCode,
-					"headers": http.Header{
-						"Audit-Id":   {"audit-id-1"},
-						"Set-Cookie": {"REDACTED"},
-					},
-				},
-			})
-			assert.NotEmpty(t, logContext["request_id"])
-			assert.NotEmpty(t, logContext["requested_at"])
+			content, err := io.ReadAll(reader)
+			require.NoError(t, err)
 
-			if tt.expectedPanic != "" {
-				assert.Equal(t, tt.expectedPanic, logContext["panic"])
+			var (
+				got []map[string]any
+				ids []any
+			)
+
+			for line := range bytes.Lines(content) {
+				var fields map[string]any
+
+				// encoding/json/v2 rejects a key that appears twice in a line.
+				require.NoError(t, json.Unmarshal(line, &fields))
+
+				httpObject, ok := fields["http"].(map[string]any)
+				require.True(t, ok)
+
+				if fields["event"] == "http.response" {
+					assert.IsType(t, float64(0), httpObject["duration_ms"])
+				}
+
+				ids = append(ids, httpObject["id"])
+
+				delete(fields, "ts")
+				delete(httpObject, "id")
+				delete(httpObject, "duration_ms")
+
+				got = append(got, fields)
 			}
+
+			assert.Equal(t, tt.want, got)
+			assert.NotEmpty(t, ids[0])
+			assert.Equal(t, slices.Repeat(ids[:1], len(ids)), ids, "every line of a request carries the same http.id")
 		})
 	}
 }
