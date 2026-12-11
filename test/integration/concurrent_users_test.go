@@ -115,6 +115,12 @@ func TestConcurrentUsers(t *testing.T) {
 
 	testutil.CreateK8sRoleBinding(t, kindKubectl, usersNames)
 
+	expectedResource := map[string]any{
+		"id":      "resource-1",
+		"type":    "KUBERNETES",
+		"address": kindURL.Hostname(),
+	}
+
 	wg := sync.WaitGroup{}
 
 	for _, user := range users {
@@ -140,6 +146,7 @@ func TestConcurrentUsers(t *testing.T) {
 							logs,
 							"/apis/authentication.k8s.io/v1/selfsubjectreviews",
 							expectedUser,
+							expectedResource,
 							http.StatusCreated,
 						)
 					},
@@ -155,6 +162,7 @@ func TestConcurrentUsers(t *testing.T) {
 							logs,
 							"/api/v1/namespaces/default/pods?limit=500",
 							expectedUser,
+							expectedResource,
 							http.StatusOK,
 						)
 					},
@@ -190,6 +198,7 @@ func TestConcurrentUsers(t *testing.T) {
 								testutil.TestPodName,
 							),
 							expectedUser,
+							expectedResource,
 							expectedHeader,
 							expectedEvents,
 						)
@@ -225,6 +234,7 @@ func TestConcurrentUsers(t *testing.T) {
 								testutil.TestPodName,
 							),
 							expectedUser,
+							expectedResource,
 							expectedHeader,
 							expectedEvents,
 						)

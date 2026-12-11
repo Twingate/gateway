@@ -200,10 +200,20 @@ func TestProxy_AuditRedirectedRequest(t *testing.T) {
 	assert.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
 	assert.Equal(t, "/test/path", resp.Header.Get("Location"))
 
-	require.Len(t, logs.All(), 1)
-	logContext := logs.All()[0].ContextMap()
-	assert.Equal(t, "/test//path", logContext["url"])
-	assert.Equal(t, http.StatusTemporaryRedirect, logContext["response"].(map[string]any)["status_code"])
+	require.Len(t, logs.All(), 2)
+
+	requestLog := logs.All()[0]
+	assert.Equal(t, "http.request", requestLog.Message)
+	request, ok := requestLog.ContextMap()["http"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "/test//path", request["url"])
+
+	responseLog := logs.All()[1]
+	assert.Equal(t, "http.response", responseLog.Message)
+	response, ok := responseLog.ContextMap()["http"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "/test//path", response["url"])
+	assert.Equal(t, int64(http.StatusTemporaryRedirect), response["status_code"])
 }
 
 func TestProxy_Start_UpgradesTLS(t *testing.T) {

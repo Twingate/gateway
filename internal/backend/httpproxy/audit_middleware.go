@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,14 +23,26 @@ var (
 )
 
 // Audit log field names.
-const fieldHeaders = "headers"
+const (
+	fieldHTTP       = "http"
+	fieldID         = "id"
+	fieldMethod     = "method"
+	fieldURL        = "url"
+	fieldProto      = "proto"
+	fieldDurationMS = "duration_ms"
+	fieldHeaders    = "headers"
+	fieldStatusCode = "status_code"
+	fieldError      = "error"
+)
 
 type responseWriter struct {
 	http.ResponseWriter
 
 	headerWritten bool
+	hijacked      bool
 	statusCode    int
 	headers       http.Header
+	onHijack      func()
 }
 
 func (rw *responseWriter) WriteHeader(code int) {
@@ -62,8 +75,9 @@ func (rw *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 			// If the connection is hijacked, the caller will write the response headers and body.
 			// We assume it would happen successfully and set the status code to 101.
 			rw.headerWritten = true
+			rw.hijacked = true
 			rw.statusCode = http.StatusSwitchingProtocols
-			rw.headers = rw.Header().Clone()
+			rw.onHijack()
 		}
 
 		return conn, brw, err
@@ -87,6 +101,20 @@ func LoggerFromContext(ctx context.Context) logging.Logger {
 	return logger
 }
 
+type responseWriterKey struct{}
+
+// recordUpgradeHeaders keeps a 101's headers for the audit log: ReverseProxy hijacks before it copies
+// them to the writer.
+func recordUpgradeHeaders(res *http.Response) error {
+	if res.StatusCode == http.StatusSwitchingProtocols {
+		if rw, ok := res.Request.Context().Value(responseWriterKey{}).(*responseWriter); ok {
+			rw.headers = res.Header
+		}
+	}
+
+	return nil
+}
+
 type auditMiddlewareConfig struct {
 	next   http.Handler
 	logger logging.Logger
@@ -94,50 +122,65 @@ type auditMiddlewareConfig struct {
 
 func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		conn := ProxyConnFromContext(r.Context())
+		connFields := logging.ConnFields(conn.ID, conn.Claims)
+		httpFields := []zap.Field{
+			zap.String(fieldID, uuid.New().String()),
+			zap.String(fieldMethod, r.Method),
+			zap.String(fieldURL, r.URL.String()),
+			zap.String(fieldProto, r.Proto),
+		}
 
-		fields := append(logging.ConnFields(conn.ID, conn.Claims),
-			zap.String("request_id", uuid.New().String()),
-			zap.Time("requested_at", time.Now()),
-			zap.String("method", r.Method),
-			zap.String("url", r.URL.String()),
-			zap.String("proto", r.Proto),
-			zap.String("remote_addr", r.RemoteAddr),
-		)
 		logger := config.logger
-		logger.Audit = logger.Audit.With(fields...)
-		// Session recordings share the request_id and connection fields with the audit log, so a
+		logger.Audit = logger.Audit.With(connFields...)
+		// Session recordings share the request ID and connection fields with the audit log, so a
 		// recording can be tied back to the request and user that started it.
-		logger.Session = logger.Session.With(fields...)
+		logger.Session = logger.Session.With(connFields...).With(zap.Dict(fieldHTTP, httpFields...))
+
+		logger.Audit.Info("http.request", requestFields(httpFields, r))
 
 		rw := &responseWriter{ResponseWriter: w}
+		rw.onHijack = func() {
+			logger.Audit.Info("http.response", responseFields(httpFields, start, rw))
+		}
 
 		defer func() {
 			recovered := recover()
 
-			// Check if there was a panic. `http.ErrAbortHandler` is considered
-			// okay e.g. client closes connection during HTTP streaming.
-			if recovered != nil && recovered != http.ErrAbortHandler { //nolint:err113,errorlint
-				logger.Audit.Error("API request failed",
-					zap.Any("request", map[string]any{
-						fieldHeaders: redactCredentialHeaders(r.Header),
-					}),
-					zap.Any("response", map[string]any{
-						"status_code": rw.statusCode,
-						fieldHeaders:  redactCredentialHeaders(rw.headers),
-					}),
-					zap.Any("panic", recovered),
+			aborted := recovered == http.ErrAbortHandler //nolint:err113,errorlint
+			failed := recovered != nil && !aborted
+
+			switch {
+			case rw.hijacked && failed:
+				// The status 101 line was written at the hijack, so the failure needs its own event.
+				logger.Audit.Error(
+					"http.disconnect",
+					zap.Dict(fieldHTTP, httpFields...),
+					zap.String(fieldError, "internal_error"),
 				)
-			} else {
-				logger.Audit.Info("API request completed",
-					zap.Any("request", map[string]any{
-						fieldHeaders: redactCredentialHeaders(r.Header),
-					}),
-					zap.Any("response", map[string]any{
-						"status_code": rw.statusCode,
-						fieldHeaders:  redactCredentialHeaders(rw.headers),
-					}),
+			case rw.hijacked:
+				// The status 101 line is written at the hijack.
+			case failed:
+				logger.Audit.Error(
+					"http.response",
+					responseFields(httpFields, start, rw),
+					zap.String(fieldError, "internal_error"),
 				)
+			case aborted:
+				// The response ended early: the upstream failed, or the client closed the connection.
+				logger.Audit.Error(
+					"http.response",
+					responseFields(httpFields, start, rw),
+					zap.String(fieldError, "aborted"),
+				)
+			default:
+				if !rw.headerWritten {
+					// net/http sends a 200 for a handler that returns without writing a header.
+					rw.statusCode, rw.headers = http.StatusOK, rw.Header()
+				}
+
+				logger.Audit.Info("http.response", responseFields(httpFields, start, rw))
 			}
 
 			if recovered != nil {
@@ -147,8 +190,29 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 		}()
 
 		ctx := context.WithValue(r.Context(), LoggerKey{}, logger)
+		ctx = context.WithValue(ctx, responseWriterKey{}, rw)
 		config.next.ServeHTTP(rw, r.WithContext(ctx))
 	})
+}
+
+func requestFields(httpFields []zap.Field, r *http.Request) zap.Field {
+	return zap.Dict(fieldHTTP, slices.Concat(httpFields, []zap.Field{
+		zap.Any(fieldHeaders, redactCredentialHeaders(r.Header)),
+	})...)
+}
+
+func responseFields(httpFields []zap.Field, start time.Time, rw *responseWriter) zap.Field {
+	fields := slices.Concat(httpFields, []zap.Field{zap.Int64(fieldDurationMS, time.Since(start).Milliseconds())})
+
+	// No status code means the handler stopped before a response was sent.
+	if rw.statusCode != 0 {
+		fields = append(fields,
+			zap.Any(fieldHeaders, redactCredentialHeaders(rw.headers)),
+			zap.Int(fieldStatusCode, rw.statusCode),
+		)
+	}
+
+	return zap.Dict(fieldHTTP, fields...)
 }
 
 const redactedHeaderValue = "REDACTED"
