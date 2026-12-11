@@ -102,8 +102,9 @@ func (c *ChannelPair) serve() {
 	logger.Audit = logger.Audit.With(field)
 
 	var (
-		rec   sessionrecorder.Recorder
-		recMu sync.RWMutex
+		rec          sessionrecorder.Recorder
+		recMu        sync.RWMutex
+		ptyRequested bool
 	)
 
 	// Create default asciinema header
@@ -124,6 +125,7 @@ func (c *ChannelPair) serve() {
 		onPtyRequest: func(req ptyReq) {
 			// Set the asciinema header with the pty request details only once
 			c.ptyRequestOnce.Do(func() {
+				ptyRequested = true
 				asciinemaHeader.Width = int(req.WidthColumns)
 				asciinemaHeader.Height = int(req.HeightRows)
 			})
@@ -160,7 +162,10 @@ func (c *ChannelPair) serve() {
 	}
 	targetSessionSignals := targetRequestHandler.handleRequests()
 
-	var command string
+	var (
+		command             string
+		shouldStartRecorder bool
+	)
 
 	if c.sshChannelCtx.channelType == channelTypeSession {
 		// Wait for session to start from source prior to starting the data copying
@@ -173,11 +178,14 @@ func (c *ChannelPair) serve() {
 
 			return
 		}
+
+		// An exec after a pty-req is interactive too, e.g. `ssh -t bash`
+		shouldStartRecorder = command == requestTypeShell || ptyRequested
 	}
 
 	var processor io.Writer
 
-	if command == requestTypeShell {
+	if shouldStartRecorder {
 		recMu.Lock()
 
 		logger.Session = logger.Session.With(field)
@@ -188,7 +196,7 @@ func (c *ChannelPair) serve() {
 		defer rec.Stop()
 
 		// Write the asciinema header to the recorder
-		// Note: We are relying on the convention that 'pty-req' will be sent prior to 'shell' requests,
+		// Note: We are relying on the convention that 'pty-req' will be sent prior to 'shell' and 'exec' requests,
 		// so we should have already set the asciinema header with the pty request details
 		// in the onPtyRequest() callback on the sourceRequestHandler
 		err := rec.WriteHeader(asciinemaHeader)

@@ -673,6 +673,32 @@ func TestChannelPair_SessionShellRecording(t *testing.T) {
 	)
 }
 
+func TestChannelPair_SessionPtyExecRecording(t *testing.T) {
+	// ssh -t host bash and Warp's SSH wrapper start an interactive session with an exec after a pty-req.
+	channels := newProxyChannels(t, "session")
+	done := channels.serve(t)
+
+	channels.sendRequestAwaitReply(
+		t,
+		requestTypePty,
+		ssh.Marshal(ptyReq{Term: "xterm", WidthColumns: 80, HeightRows: 24}),
+	)
+	channels.sendRequestAwaitReply(t, requestTypeExec, ssh.Marshal(execReq{Command: "bash"}))
+
+	_, err := channels.target.ch.Write([]byte("terminal-output"))
+	require.NoError(t, err)
+	assert.Equal(t, "terminal-output", string(readInFull(t, channels.source.ch, len("terminal-output"))))
+
+	channels.close(t, done)
+
+	state := channels.recorder.state()
+	require.NotNil(t, state.header)
+	assert.Equal(t, "exec bash", state.header.Command)
+	assert.Equal(t, 80, state.header.Width)
+	assert.Equal(t, 24, state.header.Height)
+	assert.Equal(t, "terminal-output", state.output)
+}
+
 func TestChannelPair_SessionNonShellNoRecording(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -697,14 +723,14 @@ func TestChannelPair_SessionNonShellNoRecording(t *testing.T) {
 
 			channels.close(t, done)
 
-			// ...but nothing is recorded: only shell sessions create a recorder.
+			// ...but nothing is recorded: without a pty-req, only shell sessions create a recorder.
 			assert.Equal(t, recorderState{}, channels.recorder.state())
 		})
 	}
 }
 
 func TestChannelPair_SessionWindowChangeWithoutRecorder(t *testing.T) {
-	// Only shell sessions get a recorder, so on an exec session the resize callback holds a
+	// An exec session without a pty-req gets no recorder, so the resize callback holds a
 	// nil recorder. A window-change must hit that nil guard and forward cleanly rather than
 	// dereference the missing recorder and panic.
 	channels := newProxyChannels(t, "session")
