@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"gateway/internal/config"
 	"gateway/internal/frontend"
@@ -104,6 +105,7 @@ func TestAuditMiddleware(t *testing.T) {
 	}
 
 	internalError := map[string]any{"error": "internal_error"}
+	abortedError := map[string]any{"error": "aborted"}
 
 	tests := []struct {
 		name    string
@@ -149,20 +151,59 @@ func TestAuditMiddleware(t *testing.T) {
 			},
 		},
 		{
+			name: "Handler panics after being hijacked",
+			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = recordUpgradeHeaders(
+					&http.Response{StatusCode: http.StatusSwitchingProtocols, Header: w.Header(), Request: r},
+				)
+
+				hijacker, _ := w.(http.Hijacker)
+				_, _, _ = hijacker.Hijack()
+
+				panic("Something went wrong!")
+			}),
+			want: []map[string]any{
+				requestLine(nil),
+				responseLine(http.StatusSwitchingProtocols, nil),
+				logLine(
+					"audit",
+					nil,
+					map[string]any{"event": "http.disconnect", "version": "1", "error": "internal_error"},
+				),
+			},
+		},
+		{
 			name: "Handler panics with http.ErrAbortHandler",
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte("Streaming..."))
 
 				panic(http.ErrAbortHandler)
 			}),
-			want: []map[string]any{requestLine(nil), responseLine(http.StatusOK, nil)},
+			want: []map[string]any{requestLine(nil), responseLine(http.StatusOK, abortedError)},
+		},
+		{
+			name: "Handler panics with http.ErrAbortHandler before the response starts",
+			handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				panic(http.ErrAbortHandler)
+			}),
+			want: []map[string]any{
+				requestLine(nil),
+				logLine("audit", nil, map[string]any{"event": "http.response", "version": "1", "error": "aborted"}),
+			},
 		},
 		{
 			name: "Handler panics before the response starts",
 			handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				panic("Something went wrong!")
 			}),
-			want: []map[string]any{requestLine(nil), requestLine(internalError)},
+			want: []map[string]any{
+				requestLine(nil),
+				logLine(
+					"audit",
+					nil,
+					map[string]any{"event": "http.response", "version": "1", "error": "internal_error"},
+				),
+			},
 		},
 		{
 			name: "Handler panics after the response starts",
@@ -266,4 +307,31 @@ func TestAuditMiddleware(t *testing.T) {
 			assert.Equal(t, slices.Repeat(ids[:1], len(ids)), ids, "every line of a request carries the same http.id")
 		})
 	}
+}
+
+func TestAuditMiddleware_ClientHangUp(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+
+	conn := &frontend.ProxyConn{ID: "conn-id-1", Claims: &token.GATClaims{}}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), ConnContextKey{}, conn))
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api", nil)
+
+	handler := auditMiddleware(auditMiddlewareConfig{
+		next: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("Streaming..."))
+
+			cancel()
+			panic(http.ErrAbortHandler)
+		}),
+		logger: logger,
+	})
+
+	assert.PanicsWithValue(t, http.ErrAbortHandler, func() {
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+	})
+
+	responseLogs := logs.FilterMessage("http.response").All()
+	require.Len(t, responseLogs, 1)
+	assert.NotContains(t, responseLogs[0].ContextMap(), "error")
 }

@@ -148,26 +148,35 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 		defer func() {
 			recovered := recover()
 
-			// `http.ErrAbortHandler` is considered okay e.g. client closes connection during HTTP streaming.
-			failed := recovered != nil && recovered != http.ErrAbortHandler //nolint:err113,errorlint
+			// ReverseProxy panics with `http.ErrAbortHandler` when copying the response body fails.
+			aborted := recovered == http.ErrAbortHandler //nolint:err113,errorlint
+			failed := recovered != nil && !aborted
 
 			switch {
-			case rw.hijacked:
-				// The status 101 line is written at the hijack.
-			case failed && !rw.headerWritten:
+			case rw.hijacked && failed:
+				// The status 101 line was written at the hijack, so the failure needs its own event.
 				logger.Audit.Error(
-					"http.request",
-					requestFields(httpFields, r),
+					"http.disconnect",
+					zap.Dict(fieldHTTP, httpFields...),
 					zap.String(fieldError, "internal_error"),
 				)
+			case rw.hijacked:
+				// The status 101 line is written at the hijack.
 			case failed:
 				logger.Audit.Error(
 					"http.response",
 					responseFields(httpFields, start, rw),
 					zap.String(fieldError, "internal_error"),
 				)
+			case aborted && r.Context().Err() == nil:
+				// A live request context means the client did not hang up, so the response was cut short.
+				logger.Audit.Error(
+					"http.response",
+					responseFields(httpFields, start, rw),
+					zap.String(fieldError, "aborted"),
+				)
 			default:
-				if !rw.headerWritten {
+				if !aborted && !rw.headerWritten {
 					// net/http sends a 200 for a handler that returns without writing a header.
 					rw.statusCode, rw.headers = http.StatusOK, rw.Header()
 				}
@@ -194,11 +203,17 @@ func requestFields(httpFields []zap.Field, r *http.Request) zap.Field {
 }
 
 func responseFields(httpFields []zap.Field, start time.Time, rw *responseWriter) zap.Field {
-	return zap.Dict(fieldHTTP, slices.Concat(httpFields, []zap.Field{
-		zap.Int64(fieldDurationMS, time.Since(start).Milliseconds()),
-		zap.Any(fieldHeaders, redactCredentialHeaders(rw.headers)),
-		zap.Int(fieldStatusCode, rw.statusCode),
-	})...)
+	fields := slices.Concat(httpFields, []zap.Field{zap.Int64(fieldDurationMS, time.Since(start).Milliseconds())})
+
+	// No status code means the handler stopped before a response was sent.
+	if rw.statusCode != 0 {
+		fields = append(fields,
+			zap.Any(fieldHeaders, redactCredentialHeaders(rw.headers)),
+			zap.Int(fieldStatusCode, rw.statusCode),
+		)
+	}
+
+	return zap.Dict(fieldHTTP, fields...)
 }
 
 const redactedHeaderValue = "REDACTED"
