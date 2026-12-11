@@ -77,21 +77,6 @@ func NewProxy(cfg Config) *Proxy {
 	}
 }
 
-func NewReverseProxy(
-	rewrite func(*httputil.ProxyRequest),
-	transport http.RoundTripper,
-	logger *zap.Logger,
-) *httputil.ReverseProxy {
-	errorLog, _ := zap.NewStdLogAt(logger, zapcore.ErrorLevel)
-
-	return &httputil.ReverseProxy{
-		Rewrite:        rewrite,
-		Transport:      transport,
-		ModifyResponse: recordUpgradeHeaders,
-		ErrorLog:       errorLog,
-	}
-}
-
 func (p *Proxy) Start(listener net.Listener) error {
 	return p.httpServer.Serve(&tlsUpgradeListener{Listener: listener})
 }
@@ -128,4 +113,19 @@ func (l *tlsUpgradeListener) Accept() (net.Conn, error) {
 	}
 
 	return conn, nil
+}
+
+func NewReverseProxy(
+	rewrite func(*httputil.ProxyRequest),
+	transport http.RoundTripper,
+	logger *zap.Logger,
+) *httputil.ReverseProxy {
+	errorLog, _ := zap.NewStdLogAt(logger, zapcore.ErrorLevel)
+
+	return &httputil.ReverseProxy{
+		Rewrite:        rewrite,
+		Transport:      transport,
+		ModifyResponse: recordUpgradeHeaders,
+		ErrorLog:       errorLog,
+	}
 }

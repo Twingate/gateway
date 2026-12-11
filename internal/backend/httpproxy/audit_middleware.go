@@ -148,7 +148,6 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 		defer func() {
 			recovered := recover()
 
-			// ReverseProxy panics with `http.ErrAbortHandler` when copying the response body fails.
 			aborted := recovered == http.ErrAbortHandler //nolint:err113,errorlint
 			failed := recovered != nil && !aborted
 
@@ -168,15 +167,15 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 					responseFields(httpFields, start, rw),
 					zap.String(fieldError, "internal_error"),
 				)
-			case aborted && r.Context().Err() == nil:
-				// A live request context means the client did not hang up, so the response was cut short.
+			case aborted:
+				// The response ended early: the upstream failed, or the client closed the connection.
 				logger.Audit.Error(
 					"http.response",
 					responseFields(httpFields, start, rw),
 					zap.String(fieldError, "aborted"),
 				)
 			default:
-				if !aborted && !rw.headerWritten {
+				if !rw.headerWritten {
 					// net/http sends a 200 for a handler that returns without writing a header.
 					rw.statusCode, rw.headers = http.StatusOK, rw.Header()
 				}

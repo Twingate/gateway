@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"slices"
 	"testing"
@@ -20,7 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 
 	"gateway/internal/config"
 	"gateway/internal/frontend"
@@ -34,7 +35,10 @@ type responseRecorder struct {
 }
 
 func (r *responseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return nil, nil, nil
+	conn, peer := net.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, peer) }()
+
+	return conn, bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn)), nil
 }
 
 func TestLoggerFromContext(t *testing.T) {
@@ -54,6 +58,28 @@ func TestLoggerFromContext(t *testing.T) {
 }
 
 func TestAuditMiddleware(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+
+		defer conn.Close()
+
+		_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_ = brw.Flush()
+	}))
+	defer upstream.Close()
+
+	upstreamURL, err := url.Parse(upstream.URL)
+	require.NoError(t, err)
+
+	reverseProxy := NewReverseProxy(
+		func(r *httputil.ProxyRequest) { r.SetURL(upstreamURL) },
+		http.DefaultTransport,
+		zap.NewNop(),
+	)
+
 	user := map[string]any{"id": "user-id-1", "username": "user@acme.com", "groups": []any{"OnCall", "Engineering"}}
 	device := map[string]any{"id": ""}
 	resource := map[string]any{"id": "", "type": "", "address": ""}
@@ -78,6 +104,8 @@ func TestAuditMiddleware(t *testing.T) {
 	requestLine := func(fields map[string]any) map[string]any {
 		headers := map[string]any{
 			"Kubectl-Command":     []any{"kubectl exec"},
+			"Connection":          []any{"Upgrade"},
+			"Upgrade":             []any{"websocket"},
 			"Authorization":       []any{"REDACTED"},
 			"Proxy-Authorization": []any{"REDACTED"},
 			"Cookie":              []any{"REDACTED"},
@@ -103,6 +131,15 @@ func TestAuditMiddleware(t *testing.T) {
 
 		return line
 	}
+
+	upgradeResponseLine := logLine(
+		"audit",
+		map[string]any{
+			"headers":     map[string]any{"Connection": []any{"Upgrade"}, "Upgrade": []any{"websocket"}},
+			"status_code": float64(http.StatusSwitchingProtocols),
+		},
+		map[string]any{"event": "http.response", "version": "1"},
+	)
 
 	internalError := map[string]any{"error": "internal_error"}
 	abortedError := map[string]any{"error": "aborted"}
@@ -135,36 +172,26 @@ func TestAuditMiddleware(t *testing.T) {
 		{
 			name: "Handler being hijacked",
 			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = recordUpgradeHeaders(
-					&http.Response{StatusCode: http.StatusSwitchingProtocols, Header: w.Header(), Request: r},
-				)
-
-				hijacker, _ := w.(http.Hijacker)
-				_, _, _ = hijacker.Hijack()
+				reverseProxy.ServeHTTP(w, r)
 
 				LoggerFromContext(r.Context()).Session.Info("", zap.Int("asciicast_sequence_num", 1))
 			}),
 			want: []map[string]any{
 				requestLine(nil),
-				responseLine(http.StatusSwitchingProtocols, nil),
+				upgradeResponseLine,
 				logLine("session_recording", nil, map[string]any{"asciicast_sequence_num": float64(1), "version": "1"}),
 			},
 		},
 		{
 			name: "Handler panics after being hijacked",
 			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = recordUpgradeHeaders(
-					&http.Response{StatusCode: http.StatusSwitchingProtocols, Header: w.Header(), Request: r},
-				)
-
-				hijacker, _ := w.(http.Hijacker)
-				_, _, _ = hijacker.Hijack()
+				reverseProxy.ServeHTTP(w, r)
 
 				panic("Something went wrong!")
 			}),
 			want: []map[string]any{
 				requestLine(nil),
-				responseLine(http.StatusSwitchingProtocols, nil),
+				upgradeResponseLine,
 				logLine(
 					"audit",
 					nil,
@@ -249,6 +276,8 @@ func TestAuditMiddleware(t *testing.T) {
 			ctx := context.WithValue(t.Context(), ConnContextKey{}, conn)
 			request := httptest.NewRequestWithContext(ctx, "GET", "/api", nil)
 			request.Header.Set("Kubectl-Command", "kubectl exec")
+			request.Header.Set("Connection", "Upgrade")
+			request.Header.Set("Upgrade", "websocket")
 			request.Header.Set("Authorization", "Bearer client-token")
 			request.Header.Set("Proxy-Authorization", "Basic cHJveHk6c2VjcmV0")
 			request.Header.Set("Cookie", "session=client-session")
@@ -307,31 +336,4 @@ func TestAuditMiddleware(t *testing.T) {
 			assert.Equal(t, slices.Repeat(ids[:1], len(ids)), ids, "every line of a request carries the same http.id")
 		})
 	}
-}
-
-func TestAuditMiddleware_ClientHangUp(t *testing.T) {
-	core, logs := observer.New(zap.InfoLevel)
-	logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
-
-	conn := &frontend.ProxyConn{ID: "conn-id-1", Claims: &token.GATClaims{}}
-	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), ConnContextKey{}, conn))
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api", nil)
-
-	handler := auditMiddleware(auditMiddlewareConfig{
-		next: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte("Streaming..."))
-
-			cancel()
-			panic(http.ErrAbortHandler)
-		}),
-		logger: logger,
-	})
-
-	assert.PanicsWithValue(t, http.ErrAbortHandler, func() {
-		handler.ServeHTTP(httptest.NewRecorder(), request)
-	})
-
-	responseLogs := logs.FilterMessage("http.response").All()
-	require.Len(t, responseLogs, 1)
-	assert.NotContains(t, responseLogs[0].ContextMap(), "error")
 }
