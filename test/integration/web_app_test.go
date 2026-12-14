@@ -21,8 +21,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/websocket"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	testpb "google.golang.org/grpc/interop/grpc_testing"
 
 	gatewayconfig "gateway/internal/config"
 	"gateway/internal/proxy"
@@ -326,4 +333,203 @@ func TestWebApp_HTTP2(t *testing.T) { //nolint:tparallel // subtests share a tra
 		require.NoError(t, websocket.Message.Receive(conn, &message))
 		assert.Equal(t, "ping", message)
 	})
+}
+
+func TestWebApp_GRPC(t *testing.T) { //nolint:tparallel // subtests share one connection and assert on log order
+	t.Parallel()
+
+	upstream := testutil.SetupGRPCServer(t)
+
+	config := gatewayconfig.Config{
+		Twingate: gatewayconfig.TwingateConfig{
+			Network: network,
+			Host:    host,
+		},
+		MetricsPort: 0,
+		TLS: gatewayconfig.TLSConfig{
+			Certificates: &gatewayconfig.TLSCertificateSources{
+				Files: []gatewayconfig.TLSCertificateFileKeyPair{
+					{
+						CertificateFile: "../data/proxy/tls.crt",
+						PrivateKeyFile:  "../data/proxy/tls.key",
+					},
+				},
+			},
+		},
+		WebApp: &gatewayconfig.WebAppConfig{},
+	}
+
+	logger, logs := testutil.NewObservedLogger()
+
+	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
+	require.NoError(t, err, "failed to create proxy")
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err, "failed to listen")
+
+	go func() {
+		err := p.Start(listener)
+		t.Logf("Failed to start Gateway: %v", err)
+	}()
+
+	gatewayAddress := listener.Addr().String()
+	testutil.GatewayHealthCheck(t, gatewayAddress)
+
+	user := testutil.NewWebAppUser(
+		&token.User{ID: "user-grpc", Username: "grpc@acme.com"},
+		token.GeoIPLocation{},
+		gatewayAddress,
+		upstream,
+		controllerURL,
+		nil,
+	)
+	defer user.Close()
+
+	conn, err := grpc.NewClient(
+		strings.TrimPrefix(user.URL, "http://"),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	client := testpb.NewTestServiceClient(conn)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	t.Run("Unary", func(t *testing.T) {
+		resp, err := client.UnaryCall(ctx, &testpb.SimpleRequest{ResponseSize: 8})
+		require.NoError(t, err)
+
+		assert.Len(t, resp.GetPayload().GetBody(), 8)
+
+		response := awaitHTTPResponseLog(t, logs, "/grpc.testing.TestService/UnaryCall", 1)
+		assert.Equal(t, int64(http.StatusOK), response["status_code"])
+		assert.Equal(t, []string{"0"}, auditHeader(response, "trailers", "Grpc-Status"))
+	})
+
+	t.Run("Unary failing with a status", func(t *testing.T) {
+		_, err := client.UnaryCall(ctx, &testpb.SimpleRequest{
+			ResponseStatus: &testpb.EchoStatus{Code: int32(codes.NotFound), Message: "not found"},
+		})
+		assert.Equal(t, codes.NotFound, status.Code(err))
+		assert.Equal(t, "not found", status.Convert(err).Message())
+
+		// A call that fails before any message has its status in the headers (Trailers-Only).
+		response := awaitHTTPResponseLog(t, logs, "/grpc.testing.TestService/UnaryCall", 2)
+		assert.Equal(t, []string{"5"}, auditHeader(response, "headers", "Grpc-Status"))
+		assert.Equal(t, []string{"not found"}, auditHeader(response, "headers", "Grpc-Message"))
+	})
+
+	t.Run("Server streaming", func(t *testing.T) {
+		stream, err := client.StreamingOutputCall(ctx, &testpb.StreamingOutputCallRequest{
+			ResponseParameters: []*testpb.ResponseParameters{{Size: 1}, {Size: 2}, {Size: 3}},
+			ResponseStatus:     &testpb.EchoStatus{Code: int32(codes.Aborted), Message: "aborted"},
+		})
+		require.NoError(t, err)
+
+		for range 3 {
+			_, err := stream.Recv()
+			require.NoError(t, err)
+		}
+
+		_, err = stream.Recv()
+		assert.Equal(t, codes.Aborted, status.Code(err))
+
+		response := awaitHTTPResponseLog(t, logs, "/grpc.testing.TestService/StreamingOutputCall", 1)
+		assert.Equal(t, []string{"10"}, auditHeader(response, "trailers", "Grpc-Status"))
+		assert.Equal(t, []string{"aborted"}, auditHeader(response, "trailers", "Grpc-Message"))
+	})
+
+	t.Run("Client streaming", func(t *testing.T) {
+		stream, err := client.StreamingInputCall(ctx)
+		require.NoError(t, err)
+
+		for _, size := range []int{1, 2, 3} {
+			require.NoError(t, stream.Send(&testpb.StreamingInputCallRequest{
+				Payload: &testpb.Payload{Body: make([]byte, size)},
+			}))
+		}
+
+		resp, err := stream.CloseAndRecv()
+		require.NoError(t, err)
+
+		assert.Equal(t, int32(6), resp.GetAggregatedPayloadSize())
+
+		response := awaitHTTPResponseLog(t, logs, "/grpc.testing.TestService/StreamingInputCall", 1)
+		assert.Equal(t, []string{"0"}, auditHeader(response, "trailers", "Grpc-Status"))
+	})
+
+	t.Run("Bidirectional streaming", func(t *testing.T) {
+		stream, err := client.FullDuplexCall(ctx)
+		require.NoError(t, err)
+
+		for _, size := range []int32{1, 2, 3} {
+			require.NoError(t, stream.Send(&testpb.StreamingOutputCallRequest{
+				ResponseParameters: []*testpb.ResponseParameters{{Size: size}},
+			}))
+
+			resp, err := stream.Recv()
+			require.NoError(t, err)
+
+			assert.Len(t, resp.GetPayload().GetBody(), int(size))
+		}
+
+		require.NoError(t, stream.CloseSend())
+
+		_, err = stream.Recv()
+		require.ErrorIs(t, err, io.EOF)
+
+		response := awaitHTTPResponseLog(t, logs, "/grpc.testing.TestService/FullDuplexCall", 1)
+		assert.Equal(t, []string{"0"}, auditHeader(response, "trailers", "Grpc-Status"))
+	})
+
+	t.Run("Canceled stream", func(t *testing.T) {
+		streamCtx, cancelStream := context.WithCancel(ctx)
+		defer cancelStream()
+
+		stream, err := client.FullDuplexCall(streamCtx)
+		require.NoError(t, err)
+
+		require.NoError(t, stream.Send(&testpb.StreamingOutputCallRequest{
+			ResponseParameters: []*testpb.ResponseParameters{{Size: 1}},
+		}))
+
+		_, err = stream.Recv()
+		require.NoError(t, err)
+
+		cancelStream()
+
+		response := awaitHTTPResponseLog(t, logs, "/grpc.testing.TestService/FullDuplexCall", 2)
+		assert.NotContains(t, response, "trailers")
+	})
+}
+
+// awaitHTTPResponseLog waits for the nth http.response audit line for requestURL, and returns its
+// http object.
+func awaitHTTPResponseLog(t *testing.T, logs *observer.ObservedLogs, requestURL string, n int) map[string]any {
+	t.Helper()
+
+	var response map[string]any
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		entries := logs.FilterMessage("http.response").Filter(func(entry observer.LoggedEntry) bool {
+			httpObject, _ := entry.ContextMap()["http"].(map[string]any)
+
+			return httpObject["url"] == requestURL
+		}).All()
+
+		require.GreaterOrEqual(c, len(entries), n)
+
+		response, _ = entries[n-1].ContextMap()["http"].(map[string]any)
+	}, 5*time.Second, 10*time.Millisecond)
+
+	return response
+}
+
+func auditHeader(response map[string]any, field, name string) []string {
+	headers, _ := response[field].(http.Header)
+
+	return headers[name]
 }

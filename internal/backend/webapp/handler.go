@@ -59,8 +59,16 @@ func createUpstreamRoundTripper(caPool *x509.CertPool) promhttp.RoundTripperFunc
 		transports[mode] = createTransport(backendtls.NewUpstreamTLSConfig(mode, caPool))
 	}
 
+	h2cTransport := createH2CTransport()
+
 	return func(r *http.Request) (*http.Response, error) {
 		mode := httpproxy.ProxyConnFromContext(r.Context()).GATClaims().Resource.GatewayMetadata.Upstream.TLSMode
+
+		// A plaintext upstream has no ALPN to negotiate HTTP/2, so only a request the protocol client
+		// sent over h2c keeps HTTP/2 (prior knowledge); any other request uses HTTP/1.1.
+		if mode == token.TLSClientModeNone && r.ProtoMajor == 2 && r.TLS == nil {
+			return h2cTransport.RoundTrip(r)
+		}
 
 		transport, ok := transports[mode]
 		if !ok {
@@ -76,6 +84,16 @@ func createUpstreamRoundTripper(caPool *x509.CertPool) promhttp.RoundTripperFunc
 func createTransport(tlsConfig *tls.Config) *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsConfig
+
+	return transport
+}
+
+// createH2CTransport clones http.DefaultTransport and speaks only unencrypted HTTP/2 with prior
+// knowledge.
+func createH2CTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetUnencryptedHTTP2(true)
 
 	return transport
 }
