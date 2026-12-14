@@ -132,6 +132,16 @@ func TestAuditMiddleware(t *testing.T) {
 		return line
 	}
 
+	trailersResponseLine := func(headers, trailers map[string]any) map[string]any {
+		maps.Copy(headers, map[string]any{"Audit-Id": []any{"audit-id-1"}, "Set-Cookie": []any{"REDACTED"}})
+
+		return logLine(
+			"audit",
+			map[string]any{"headers": headers, "status_code": float64(http.StatusOK), "trailers": trailers},
+			map[string]any{"event": "http.response", "version": "1"},
+		)
+	}
+
 	upgradeResponseLine := logLine(
 		"audit",
 		map[string]any{
@@ -168,6 +178,57 @@ func TestAuditMiddleware(t *testing.T) {
 			name:    "Handler writing nothing",
 			handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 			want:    []map[string]any{requestLine(nil), responseLine(http.StatusOK, nil)},
+		},
+		{
+			name: "Handler announcing trailers",
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Trailer", "Grpc-Status, Grpc-Message")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("Response"))
+				w.Header().Set("Grpc-Status", "5")
+				w.Header().Set("Grpc-Message", "not found")
+			}),
+			want: []map[string]any{
+				requestLine(nil),
+				trailersResponseLine(
+					map[string]any{"Trailer": []any{"Grpc-Status, Grpc-Message"}},
+					map[string]any{"Grpc-Status": []any{"5"}, "Grpc-Message": []any{"not found"}},
+				),
+			},
+		},
+		{
+			name: "Handler changing the Trailer header after writing the header",
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Trailer", "Grpc-Status")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("Response"))
+				w.Header().Set("Trailer", "Grpc-Status, Grpc-Message")
+				w.Header().Set("Grpc-Status", "5")
+				w.Header().Set("Grpc-Message", "not found")
+			}),
+			want: []map[string]any{
+				requestLine(nil),
+				trailersResponseLine(
+					map[string]any{"Trailer": []any{"Grpc-Status"}},
+					map[string]any{"Grpc-Status": []any{"5"}},
+				),
+			},
+		},
+		{
+			name: "Handler setting trailers with http.TrailerPrefix",
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("Response"))
+				w.Header().Set(http.TrailerPrefix+"Grpc-Status", "0")
+				w.Header().Set(http.TrailerPrefix+"Set-Cookie", "session=trailer-session")
+			}),
+			want: []map[string]any{
+				requestLine(nil),
+				trailersResponseLine(
+					map[string]any{},
+					map[string]any{"Grpc-Status": []any{"0"}, "Set-Cookie": []any{"REDACTED"}},
+				),
+			},
 		},
 		{
 			name: "Handler being hijacked",
