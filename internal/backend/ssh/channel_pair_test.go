@@ -733,6 +733,27 @@ func TestChannelPair_SessionPtySubsystemNoRecording(t *testing.T) {
 	assert.Equal(t, recorderState{}, channels.recorder.state())
 }
 
+func TestChannelPair_DirectTCPIPPtyNoRecording(t *testing.T) {
+	channels := newProxyChannels(t, channelTypeDirectTCPIP)
+
+	awaitReply := sendRequest(
+		channels.source.ch,
+		requestTypePty,
+		false,
+		ssh.Marshal(ptyReq{Term: "xterm", WidthColumns: 80, HeightRows: 24}),
+	)
+	_, err := awaitReply(t)
+	require.NoError(t, err)
+
+	done := channels.serve(t)
+
+	assertSentRequest(t, channels.target.requests, requestTypePty)
+
+	channels.close(t, done)
+
+	assert.Equal(t, recorderState{}, channels.recorder.state())
+}
+
 func TestChannelPair_SessionNonShellNoRecording(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -105,7 +106,7 @@ func (c *ChannelPair) serve() {
 	var (
 		rec          sessionrecorder.Recorder
 		recMu        sync.RWMutex
-		ptyRequested bool
+		ptyRequested atomic.Bool
 	)
 
 	// Create default asciinema header
@@ -126,7 +127,8 @@ func (c *ChannelPair) serve() {
 		onPtyRequest: func(req ptyReq) {
 			// Set the asciinema header with the pty request details only once
 			c.ptyRequestOnce.Do(func() {
-				ptyRequested = true
+				ptyRequested.Store(true)
+
 				asciinemaHeader.Width = int(req.WidthColumns)
 				asciinemaHeader.Height = int(req.HeightRows)
 			})
@@ -180,7 +182,7 @@ func (c *ChannelPair) serve() {
 
 	var processor io.Writer
 
-	if shouldStartRecorder(command, ptyRequested) {
+	if shouldStartRecorder(command, ptyRequested.Load()) {
 		recMu.Lock()
 
 		logger.Session = logger.Session.With(field)
@@ -231,7 +233,7 @@ func (c *ChannelPair) serve() {
 
 // shouldStartRecorder reports whether a session is interactive: a shell, or an exec after a pty-req like `ssh -t bash`.
 func shouldStartRecorder(command string, ptyRequested bool) bool {
-	return command == requestTypeShell || (ptyRequested && strings.HasPrefix(command, requestTypeExec+" "))
+	return command == requestTypeShell || (ptyRequested && strings.HasPrefix(command, requestTypeExec))
 }
 
 func (c *ChannelPair) close() {
