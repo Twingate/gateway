@@ -38,7 +38,7 @@ main.go → cmd/start.go → proxy.NewProxy() → proxy.Start()
 - `listener.go`: TLS termination of the CONNECT leg; routes each authenticated connection to a backend by the GAT resource type
 - `connect.go`: Validates CONNECT + JWT + Proof-of-Possession (client signs the TLS EKM; verified against the public key in the GAT)
 - `conn.go`: `ProxyConn`, the authenticated connection (claims, upstream host) that backends receive
-- `cert/`: Server certificate sourcing (files, local issuer, Vault, GCP Private CA) with hot reload
+- `cert/`: Server certificate sourcing (files, local issuer, Vault, GCP Private CA, AWS Private CA) with hot reload
 
 **`internal/token/`** - GAT (Gateway Access Token) parsing:
 

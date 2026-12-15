@@ -35,7 +35,11 @@ import (
 	"gateway/internal/vault"
 )
 
-const clockSkewBuffer = 30 * time.Second
+const (
+	clockSkewBuffer = 30 * time.Second
+
+	pemTypeCertificateRequest = "CERTIFICATE REQUEST"
+)
 
 var (
 	errNotCACertificate   = errors.New("certificate is not a certificate authority")
@@ -69,6 +73,8 @@ func newIssuer(cfg config.TLSIssuerConfig, logger *zap.Logger) (issuer, error) {
 		return newVaultIssuer(cfg.Vault, logger)
 	case cfg.GCPPrivateCA != nil:
 		return newGCPPrivateIssuer(cfg.GCPPrivateCA), nil
+	case cfg.AWSPrivateCA != nil:
+		return newAWSPrivateIssuer(cfg.AWSPrivateCA), nil
 	default:
 		return nil, config.ErrMissingTLSIssuerConfig
 	}
@@ -251,7 +257,7 @@ func (v *vaultIssuer) sign(
 	}
 
 	data := map[string]any{
-		"csr": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})),
+		"csr": string(pem.EncodeToMemory(&pem.Block{Type: pemTypeCertificateRequest, Bytes: csr})),
 		"ttl": req.ttl.String(),
 		// pem_bundle returns the CA chain concatenated onto the leaf
 		"format":               "pem_bundle",
@@ -343,7 +349,7 @@ func (g *gcpPrivateIssuer) sign(
 		CertificateId: "twingate-gateway-" + uuid.NewString(),
 		Certificate: &privatecapb.Certificate{
 			CertificateConfig: &privatecapb.Certificate_PemCsr{
-				PemCsr: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})),
+				PemCsr: string(pem.EncodeToMemory(&pem.Block{Type: pemTypeCertificateRequest, Bytes: csr})),
 			},
 			Lifetime: durationpb.New(req.ttl),
 		},

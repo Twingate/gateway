@@ -165,7 +165,8 @@ tls:
   # Configures issuing the certificates served to clients on demand.
   automation:
     certificate:
-      # The common name in the TLS certificate. It is required only for the gcpPrivateCA issuer.
+      # The common name in the TLS certificate. It is required only for the gcpPrivateCA and
+      # awsPrivateCA issuers.
       commonName: ""
 
       # Default: 24h
@@ -180,8 +181,8 @@ tls:
         # omitted, it is 384 for ECDSA and 3072 for RSA.
         bits: 0
 
-    # Configures the CA that signs automated certificates. Exactly one of local, vault or
-    # gcpPrivateCA must be set.
+    # Configures the CA that signs automated certificates. Exactly one of local, vault, gcpPrivateCA
+    # or awsPrivateCA must be set.
     issuer:
       # Configures a CA that signs locally on the Gateway, using the CA certificate and private key
       # in the given files.
@@ -298,6 +299,28 @@ tls:
         # The path to a Google Cloud credentials file. When it is omitted, Application Default
         # Credentials are used.
         credentialsFile: ""
+
+      # Configures a certificate authority in AWS Private CA, see
+      # https://docs.aws.amazon.com/privateca/latest/userguide/PcaWelcome.html Credentials come from
+      # the AWS default credential chain, such as IAM Roles for Service Accounts or EKS Pod
+      # Identity. The region is taken from the certificate authority ARN.
+      awsPrivateCA:
+        # The ARN of the certificate authority that signs the certificates.
+        # Required.
+        certificateAuthorityArn: ""
+
+        # The ARN of the certificate template. When it is omitted, AWS Private CA uses
+        # EndEntityCertificate/V1.
+        templateArn: ""
+
+        # The algorithm that signs the certificates, such as SHA384WITHECDSA. It must match the
+        # certificate authority's key. When it is omitted, the certificate authority's own signing
+        # algorithm is used.
+        signingAlgorithm: ""
+
+        # The ARN of an IAM role to assume before calling AWS Private CA, for a certificate
+        # authority in another account.
+        assumeRoleArn: ""
 
 # A PEM file of certificate authorities the Gateway trusts when verifying upstream TLS connections.
 upstreamTrustedCABundles:
