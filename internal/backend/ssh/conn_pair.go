@@ -302,20 +302,8 @@ func (c *ConnPair) forwardChannels(
 				return
 			}
 
-			var reason string
-
-			switch {
-			case errors.Is(err, errChannelPanicked):
-				reason = "internal_error"
-			case errors.Is(err, errSessionStartTimeout):
-				reason = "session_start_timeout"
-			case errors.Is(err, errRecordingFailed):
-				reason = "recording_failed"
-			default:
-				reason = "relay_failed"
-			}
-
-			c.logger.Audit.Error("ssh.channel", closedDict, zap.String(fieldError, reason))
+			c.logger.System.Error("Failed to relay channel", zap.Error(err))
+			c.logger.Audit.Error("ssh.channel", closedDict, zap.String(fieldError, "internal_error"))
 		})
 	}
 }
