@@ -134,7 +134,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	downstreamConfig, err := p.config.GetDownstreamConfig(ctx, conn.GetRequestedHost(), conn.GATClaims().Resource)
 	if err != nil {
-		logger.Audit.Error("ssh.connect", sshCtx.sshFields(), zap.String(fieldError, "downstream_config"))
+		logger.Audit.Error("ssh.connect", sshCtx.sshDict(), zap.String(fieldError, "downstream_config"))
 
 		_ = conn.Close()
 
@@ -144,7 +144,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	// Give the proxyconn.ProxyConn TCP connection to the SSH server to start the SSH handshake
 	downstreamSSHConn, downstreamChannels, downstreamRequests, err := ssh.NewServerConn(conn, downstreamConfig)
 	if err != nil {
-		logger.Audit.Error("ssh.connect", sshCtx.sshFields(), zap.String(fieldError, "handshake_failed"))
+		logger.Audit.Error("ssh.connect", sshCtx.sshDict(), zap.String(fieldError, "handshake_failed"))
 
 		_ = conn.Close()
 
@@ -158,7 +158,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	upstreamConfig, err := p.config.GetUpstreamConfig(ctx, upstream)
 	if err != nil {
-		logger.Audit.Error("ssh.connect", sshCtx.sshFields(), zap.String(fieldError, "upstream_config"))
+		logger.Audit.Error("ssh.connect", sshCtx.sshDict(), zap.String(fieldError, "upstream_config"))
 
 		closeDownstreamSSH(downstreamConn, logger.System)
 
@@ -170,7 +170,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	upstreamNetConn, err := dialer.DialContext(ctx, "tcp", upstream.address)
 	if err != nil {
-		logger.Audit.Error("ssh.connect", sshCtx.sshFields(), zap.String(fieldError, "unreachable_upstream"))
+		logger.Audit.Error("ssh.connect", sshCtx.sshDict(), zap.String(fieldError, "unreachable_upstream"))
 
 		closeDownstreamSSH(downstreamConn, logger.System)
 
@@ -194,7 +194,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	stop()
 
 	if err != nil {
-		logger.Audit.Error("ssh.connect", sshCtx.sshFields(), zap.String(fieldError, "login_rejected"))
+		logger.Audit.Error("ssh.connect", sshCtx.sshDict(), zap.String(fieldError, "login_rejected"))
 
 		closeDownstreamSSH(downstreamConn, logger.System)
 
@@ -205,7 +205,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	sshCtx.serverVersion = string(upstreamSSHConn.ServerVersion())
 
-	logger.Audit.Info("ssh.connect", sshCtx.sshFields())
+	logger.Audit.Info("ssh.connect", sshCtx.sshDict())
 
 	recorderFactory := &defaultSessionRecorderFactory{segment: p.config.sessionRecording.Segment}
 
@@ -213,11 +213,11 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	err = sshConnPair.serve()
 
-	sshFields := sshCtx.sshFields(zap.Int(fieldChannelsOpened, sshConnPair.ChannelsOpened()))
+	sshDict := sshCtx.sshDict(zap.Int(fieldChannelsOpened, sshConnPair.ChannelsOpened()))
 	if err != nil {
-		logger.Audit.Error("ssh.disconnect", sshFields, zap.String(fieldError, "internal_error"))
+		logger.Audit.Error("ssh.disconnect", sshDict, zap.String(fieldError, "internal_error"))
 	} else {
-		logger.Audit.Info("ssh.disconnect", sshFields)
+		logger.Audit.Info("ssh.disconnect", sshDict)
 	}
 
 	return nil

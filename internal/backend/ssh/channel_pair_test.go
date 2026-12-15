@@ -121,14 +121,14 @@ func TestChannelPair_ForwardsRequests(t *testing.T) {
 	}
 }
 
-func TestChannelPair_RequestLogsCarryChannelExtraBothDirections(t *testing.T) {
+func TestChannelPair_RequestLogsCarryChannelFieldsBothDirections(t *testing.T) {
 	// The forwarding details parsed at channel open must appear on request logs for both
 	// directions; a request from the target keeps the channel's own source and names its sender.
 	core, logs := observer.New(zap.DebugLevel)
 	logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
 	channels := newProxyChannels(t, channelTypeDirectTCPIP)
 	channels.logger = logger
-	channels.openFields = []zap.Field{zap.String("test-extra", "test-value")}
+	channels.channelFields = []zap.Field{zap.String("test-extra", "test-value")}
 	done := channels.serve(t)
 
 	awaitReply := sendRequest(channels.target.ch, "test-req@twingate.com", true, nil)
@@ -845,8 +845,8 @@ type proxyChannels struct {
 	// logger is the pair's logger, which tests asserting its log output override.
 	logger logging.Logger
 
-	// openFields sets the channel context's open details, as parsed at channel open by forwardChannels.
-	openFields []zap.Field
+	// channelFields sets the channel context's open details, as parsed at channel open by forwardChannels.
+	channelFields []zap.Field
 
 	// serveErr is what serve() returned, readable once the channel returned by serve(t) is closed.
 	serveErr error
@@ -876,13 +876,13 @@ func newProxyChannels(t *testing.T, channelType string) *proxyChannels {
 }
 
 // newPair builds the ChannelPair over the proxy-held ends, applying the fixture's logger,
-// channel-open extra, and timeout overrides.
+// channel fields, and timeout overrides.
 func (p *proxyChannels) newPair(t *testing.T) *ChannelPair {
 	t.Helper()
 
 	pair := NewChannelPair(
 		p.logger,
-		newSSHChannelContext(testSSHContext, p.channelType, labelDownstream, labelUpstream, p.openFields),
+		newSSHChannelContext(testSSHContext, p.channelType, labelDownstream, labelUpstream, p.channelFields),
 		"testuser",
 		p.proxySource,
 		p.proxyTarget,

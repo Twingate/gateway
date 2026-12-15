@@ -111,7 +111,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	// see: https://datatracker.ietf.org/doc/html/rfc4254#section-6.5
 	isSessionStartReq := false
 
-	var detailFields []zap.Field
+	var requestFields []zap.Field
 
 	switch req.Type {
 	case requestTypePty:
@@ -125,8 +125,8 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 		var envReq envReq
 		h.parseRequestPayload(req, &envReq)
 
-		detailFields = append(
-			detailFields,
+		requestFields = append(
+			requestFields,
 			zap.Dict(fieldEnv, zap.String(fieldName, envReq.Name), zap.String(fieldValue, envReq.Value)),
 		)
 	case requestTypeShell:
@@ -139,7 +139,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 		h.parseRequestPayload(req, &execReq)
 
 		command = req.Type + " " + execReq.Command
-		detailFields = append(detailFields, zap.Dict(fieldExec, zap.String(fieldCommand, execReq.Command)))
+		requestFields = append(requestFields, zap.Dict(fieldExec, zap.String(fieldCommand, execReq.Command)))
 	case requestTypeSubsystem:
 		isSessionStartReq = true
 
@@ -147,7 +147,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 		h.parseRequestPayload(req, &subsystemReq)
 
 		command = req.Type + " " + subsystemReq.Name
-		detailFields = append(detailFields, zap.Dict(fieldSubsystem, zap.String(fieldName, subsystemReq.Name)))
+		requestFields = append(requestFields, zap.Dict(fieldSubsystem, zap.String(fieldName, subsystemReq.Name)))
 	case requestTypeWindowChange:
 		var windowChangeReq windowChangeReq
 		h.parseRequestPayload(req, &windowChangeReq)
@@ -165,7 +165,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	if isSessionStartReq && h.sessionStarted {
 		h.logger.Audit.Error(
 			"ssh.channel_request",
-			h.channelRequestFields(req.Type, detailFields...),
+			h.channelRequestDict(req.Type, requestFields...),
 			zap.String(fieldError, "duplicate_session"),
 		)
 
@@ -177,7 +177,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 		h.logger.System.Error("Failed to forward channel request", zap.Error(err))
 		h.logger.Audit.Error(
 			"ssh.channel_request",
-			h.channelRequestFields(req.Type, detailFields...),
+			h.channelRequestDict(req.Type, requestFields...),
 			zap.String(fieldError, "forward_failed"),
 		)
 
@@ -186,7 +186,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 
 	// SendRequest's accepted result is meaningless when no reply was asked for.
 	if req.WantReply {
-		detailFields = append(detailFields, zap.Bool(fieldAccepted, accepted))
+		requestFields = append(requestFields, zap.Bool(fieldAccepted, accepted))
 	}
 
 	level := zap.InfoLevel
@@ -196,7 +196,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 
 	// Check first so the fields are only built when the entry is actually written.
 	if ce := h.logger.Audit.Check(level, "ssh.channel_request"); ce != nil {
-		ce.Write(h.channelRequestFields(req.Type, detailFields...))
+		ce.Write(h.channelRequestDict(req.Type, requestFields...))
 	}
 
 	// A session starts only when the target accepted the request; without WantReply there is
@@ -206,11 +206,11 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	return accepted, startSession, command
 }
 
-// channelRequestFields builds the ssh object of an ssh.channel_request line.
-func (h *RequestHandler) channelRequestFields(reqType string, detailFields ...zap.Field) zap.Field {
-	return h.sshRequestCtx.sshFields(
-		h.sshRequestCtx.channelFields(),
-		requestFields(fieldRequest, reqType, h.sshRequestCtx.source, detailFields...),
+// channelRequestDict builds the ssh object of an ssh.channel_request line.
+func (h *RequestHandler) channelRequestDict(reqType string, requestFields ...zap.Field) zap.Field {
+	return h.sshRequestCtx.sshDict(
+		h.sshRequestCtx.channelDict(),
+		requestDict(fieldRequest, reqType, h.sshRequestCtx.source, requestFields...),
 	)
 }
 

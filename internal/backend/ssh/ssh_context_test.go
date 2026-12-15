@@ -10,10 +10,10 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
-func Test_SSHContext_SSHFields_KnownField(t *testing.T) {
+func Test_SSHContext_SSHDict_KnownField(t *testing.T) {
 	// A connection that failed before the downstream handshake knows only the username.
 	enc := zapcore.NewMapObjectEncoder()
-	(&sshContext{username: "gateway"}).sshFields().AddTo(enc)
+	(&sshContext{username: "gateway"}).sshDict().AddTo(enc)
 
 	assert.Equal(t, map[string]any{"ssh": map[string]any{"username": "gateway"}}, enc.Fields)
 }
