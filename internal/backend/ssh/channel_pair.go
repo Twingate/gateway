@@ -5,7 +5,6 @@ package ssh
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -23,7 +22,6 @@ const defaultSessionStartTimeout = 10 * time.Second
 
 var (
 	errSessionStartTimeout = errors.New("session did not start in time")
-	errRecordingFailed     = errors.New("failed to record the session")
 	errChannelPanicked     = errors.New("channel goroutine panicked")
 )
 
@@ -46,12 +44,10 @@ type TerminalOutputRecorder struct {
 	recorder sessionrecorder.Recorder
 }
 
-func (c *TerminalOutputRecorder) Write(p []byte) (int, error) {
-	if err := c.recorder.WriteOutputEvent(p); err != nil {
-		return len(p), fmt.Errorf("%w: %w", errRecordingFailed, err)
-	}
+func (c *TerminalOutputRecorder) Write(p []byte) (n int, err error) {
+	err = c.recorder.WriteOutputEvent(p)
 
-	return len(p), nil
+	return len(p), err
 }
 
 // channel is one end of an open SSH channel: the channel itself plus its incoming
