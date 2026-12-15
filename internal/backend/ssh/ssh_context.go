@@ -52,14 +52,14 @@ type sshContext struct {
 
 func (s *sshContext) sshDict(extra ...zap.Field) zap.Field {
 	return zap.Dict(fieldSSH, slices.Concat([]zap.Field{
-		knownField(fieldSessionID, s.sessionID),
-		knownField(fieldClientVersion, s.clientVersion),
-		knownField(fieldServerVersion, s.serverVersion),
+		zap.String(fieldSessionID, s.sessionID),
+		zap.String(fieldClientVersion, s.clientVersion),
+		nonEmptyString(fieldServerVersion, s.serverVersion),
 		zap.String(fieldUsername, s.username),
 	}, extra)...)
 }
 
-func knownField(key, value string) zap.Field {
+func nonEmptyString(key, value string) zap.Field {
 	if value == "" {
 		return zap.Skip()
 	}

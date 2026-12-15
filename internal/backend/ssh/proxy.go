@@ -130,11 +130,9 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 		username: p.config.gatewayUsername,
 	}
 
-	sshCtx := &sshContext{username: upstream.username}
-
 	downstreamConfig, err := p.config.GetDownstreamConfig(ctx, conn.GetRequestedHost(), conn.GATClaims().Resource)
 	if err != nil {
-		logger.Audit.Error("ssh.connect", sshCtx.sshDict(), zap.String(fieldError, "downstream_config"))
+		logger.Audit.Error("ssh.connect", zap.String(fieldError, "downstream_config"))
 
 		_ = conn.Close()
 
@@ -144,7 +142,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	// Give the proxyconn.ProxyConn TCP connection to the SSH server to start the SSH handshake
 	downstreamSSHConn, downstreamChannels, downstreamRequests, err := ssh.NewServerConn(conn, downstreamConfig)
 	if err != nil {
-		logger.Audit.Error("ssh.connect", sshCtx.sshDict(), zap.String(fieldError, "handshake_failed"))
+		logger.Audit.Error("ssh.connect", zap.String(fieldError, "handshake_failed"))
 
 		_ = conn.Close()
 
@@ -153,8 +151,11 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	downstreamConn := connection{conn: downstreamSSHConn, channels: downstreamChannels, requests: downstreamRequests}
 
-	sshCtx.sessionID = hex.EncodeToString(downstreamSSHConn.SessionID())
-	sshCtx.clientVersion = string(downstreamSSHConn.ClientVersion())
+	sshCtx := &sshContext{
+		sessionID:     hex.EncodeToString(downstreamSSHConn.SessionID()),
+		username:      upstream.username,
+		clientVersion: string(downstreamSSHConn.ClientVersion()),
+	}
 
 	upstreamConfig, err := p.config.GetUpstreamConfig(ctx, upstream)
 	if err != nil {
