@@ -50,13 +50,13 @@ type sshContext struct {
 	serverVersion string
 }
 
-func (s *sshContext) sshDict(extra ...zap.Field) zap.Field {
-	return zap.Dict(fieldSSH, slices.Concat([]zap.Field{
+func (s *sshContext) sshFields(extra ...zap.Field) []zap.Field {
+	return slices.Concat([]zap.Field{
 		zap.String(fieldSessionID, s.sessionID),
 		zap.String(fieldClientVersion, s.clientVersion),
 		nonEmptyString(fieldServerVersion, s.serverVersion),
 		zap.String(fieldUsername, s.username),
-	}, extra)...)
+	}, extra)
 }
 
 func nonEmptyString(key, value string) zap.Field {
@@ -76,33 +76,33 @@ type sshChannelContext struct {
 	sourceLabel string
 	targetLabel string
 
-	// channelFields carries channel-type-specific open details, e.g. the destination and originator of
+	// extraFields carries channel-type-specific open details, e.g. the destination and originator of
 	// a TCP/IP forwarding channel.
-	channelFields []zap.Field
+	extraFields []zap.Field
 }
 
 func newSSHChannelContext(
 	sshCtx *sshContext,
 	channelType, sourceLabel, targetLabel string,
-	channelFields []zap.Field,
+	extraFields []zap.Field,
 ) *sshChannelContext {
 	return &sshChannelContext{
-		sshContext:    sshCtx,
-		channelID:     uuid.New().String(),
-		channelType:   channelType,
-		sourceLabel:   sourceLabel,
-		targetLabel:   targetLabel,
-		channelFields: channelFields,
+		sshContext:  sshCtx,
+		channelID:   uuid.New().String(),
+		channelType: channelType,
+		sourceLabel: sourceLabel,
+		targetLabel: targetLabel,
+		extraFields: extraFields,
 	}
 }
 
-// channelDict builds the channel object of an audit line.
-func (c *sshChannelContext) channelDict(extra ...zap.Field) zap.Field {
-	return zap.Dict(fieldChannel, slices.Concat([]zap.Field{
+// channelFields returns the fields of the channel object of an audit line.
+func (c *sshChannelContext) channelFields(extra ...zap.Field) []zap.Field {
+	return slices.Concat([]zap.Field{
 		zap.String(fieldID, c.channelID),
 		zap.String(fieldType, c.channelType),
 		zap.String(fieldSource, c.sourceLabel),
-	}, c.channelFields, extra)...)
+	}, c.extraFields, extra)
 }
 
 // sshRequestContext carries channel request-level SSH metadata for audit logging.
@@ -113,11 +113,11 @@ type sshRequestContext struct {
 	source string
 }
 
-// requestDict builds the request object of an ssh.channel_request line, or with key global_request, the
-// object of an ssh.global_request line.
-func requestDict(key, reqType, source string, extra ...zap.Field) zap.Field {
-	return zap.Dict(key, slices.Concat([]zap.Field{
+// requestFields returns the fields of the request object of an ssh.channel_request line, or of the
+// global_request object of an ssh.global_request line.
+func requestFields(reqType, source string, extra ...zap.Field) []zap.Field {
+	return slices.Concat([]zap.Field{
 		zap.String(fieldType, reqType),
 		zap.String(fieldSource, source),
-	}, extra)...)
+	}, extra)
 }

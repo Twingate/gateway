@@ -198,7 +198,9 @@ func (c *ChannelPair) serve() (err error) {
 		recMu.Lock()
 
 		logger.Session = logger.Session.With(
-			c.sshChannelCtx.sshDict(zap.Dict(fieldChannel, zap.String(fieldID, c.sshChannelCtx.channelID))),
+			zap.Dict(fieldSSH, c.sshChannelCtx.sshFields(
+				zap.Dict(fieldChannel, zap.String(fieldID, c.sshChannelCtx.channelID)),
+			)...),
 		)
 		rec = c.recorderFactory.newRecorder(logger.Session)
 

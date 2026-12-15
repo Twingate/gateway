@@ -7,13 +7,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
 
-func Test_SSHContext_SSHDict_NonEmptyString(t *testing.T) {
+func Test_SSHContext_SSHFields_NonEmptyString(t *testing.T) {
 	enc := zapcore.NewMapObjectEncoder()
 	// Empty server version
-	(&sshContext{sessionID: "test-conn", username: "gateway", clientVersion: "SSH-2.0-client"}).sshDict().AddTo(enc)
+	sshCtx := &sshContext{sessionID: "test-conn", username: "gateway", clientVersion: "SSH-2.0-client"}
+	zap.Dict(fieldSSH, sshCtx.sshFields()...).AddTo(enc)
 
 	assert.Equal(
 		t,

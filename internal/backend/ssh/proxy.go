@@ -159,7 +159,11 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	upstreamConfig, err := p.config.GetUpstreamConfig(ctx, upstream)
 	if err != nil {
-		logger.Audit.Error("ssh.connect", sshCtx.sshDict(), zap.String(fieldError, "upstream_config"))
+		logger.Audit.Error(
+			"ssh.connect",
+			zap.Dict(fieldSSH, sshCtx.sshFields()...),
+			zap.String(fieldError, "upstream_config"),
+		)
 
 		closeDownstreamSSH(downstreamConn, logger.System)
 
@@ -171,7 +175,11 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	upstreamNetConn, err := dialer.DialContext(ctx, "tcp", upstream.address)
 	if err != nil {
-		logger.Audit.Error("ssh.connect", sshCtx.sshDict(), zap.String(fieldError, "unreachable_upstream"))
+		logger.Audit.Error(
+			"ssh.connect",
+			zap.Dict(fieldSSH, sshCtx.sshFields()...),
+			zap.String(fieldError, "unreachable_upstream"),
+		)
 
 		closeDownstreamSSH(downstreamConn, logger.System)
 
@@ -195,7 +203,11 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	stop()
 
 	if err != nil {
-		logger.Audit.Error("ssh.connect", sshCtx.sshDict(), zap.String(fieldError, "login_rejected"))
+		logger.Audit.Error(
+			"ssh.connect",
+			zap.Dict(fieldSSH, sshCtx.sshFields()...),
+			zap.String(fieldError, "login_rejected"),
+		)
 
 		closeDownstreamSSH(downstreamConn, logger.System)
 
@@ -206,7 +218,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	sshCtx.serverVersion = string(upstreamSSHConn.ServerVersion())
 
-	logger.Audit.Info("ssh.connect", sshCtx.sshDict())
+	logger.Audit.Info("ssh.connect", zap.Dict(fieldSSH, sshCtx.sshFields()...))
 
 	recorderFactory := &defaultSessionRecorderFactory{segment: p.config.sessionRecording.Segment}
 
@@ -214,11 +226,11 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	err = sshConnPair.serve()
 
-	sshDict := sshCtx.sshDict(zap.Int(fieldChannelsOpened, sshConnPair.ChannelsOpened()))
+	sshField := zap.Dict(fieldSSH, sshCtx.sshFields(zap.Int(fieldChannelsOpened, sshConnPair.ChannelsOpened()))...)
 	if err != nil {
-		logger.Audit.Error("ssh.disconnect", sshDict, zap.String(fieldError, "internal_error"))
+		logger.Audit.Error("ssh.disconnect", sshField, zap.String(fieldError, "internal_error"))
 	} else {
-		logger.Audit.Info("ssh.disconnect", sshDict)
+		logger.Audit.Info("ssh.disconnect", sshField)
 	}
 
 	return nil
