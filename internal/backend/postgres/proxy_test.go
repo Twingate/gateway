@@ -39,13 +39,12 @@ func newProxyConn(
 	upstreamAddr string,
 	tlsMode token.TLSClientMode,
 	auth token.Auth,
+	logger logging.Logger,
 ) *frontend.ProxyConn {
 	upstreamHost, port, _ := net.SplitHostPort(upstreamAddr)
 	upstreamPort, _ := strconv.Atoi(port)
 
-	proxyConn := frontend.NewProxyConn(conn, nil, nil, logging.NewNop(),
-		frontend.CreateProxyConnMetrics(prometheus.NewRegistry()))
-	proxyConn.Claims = &token.GATClaims{
+	claims := &token.GATClaims{
 		Resource: token.Resource{
 			ID:      "resource-1",
 			Address: "postgres.acme.int",
@@ -55,6 +54,10 @@ func newProxyConn(
 			},
 		},
 	}
+
+	proxyConn := frontend.NewProxyConn(conn, nil, nil, logger.WithConn("test-conn-id", claims),
+		frontend.CreateProxyConnMetrics(prometheus.NewRegistry()))
+	proxyConn.Claims = claims
 	proxyConn.UpstreamHost = upstreamHost
 	proxyConn.ID = "test-conn-id"
 
@@ -188,10 +191,10 @@ func serveSession(
 	t.Helper()
 
 	core, auditLogs := zapobserver.New(zap.InfoLevel)
+	logger := logging.NewNop()
+	logger.Audit = logging.NewAuditLogger(zap.New(core))
 	clientConn, serverConn := testutil.TCPPipe(t)
-	proxyConn := newProxyConn(serverConn, address, tlsMode, auth)
-	proxyConn.Logger.Audit = logging.NewAuditLogger(zap.New(core))
-	proxyConn.Logger = proxyConn.Logger.WithConn(proxyConn.ID, proxyConn.Claims)
+	proxyConn := newProxyConn(serverConn, address, tlsMode, auth, logger)
 	done := make(chan error, 1)
 
 	go func() {
@@ -287,7 +290,10 @@ func TestProxy_RejectsWhenShuttingDown(t *testing.T) {
 
 	require.ErrorIs(
 		t,
-		proxy.serveConn(t.Context(), newProxyConn(serverConn, "unused:5432", token.TLSClientModeNone, passwordAuth)),
+		proxy.serveConn(
+			t.Context(),
+			newProxyConn(serverConn, "unused:5432", token.TLSClientModeNone, passwordAuth, logging.NewNop()),
+		),
 		errShuttingDown,
 	)
 	testutil.AssertEOF(t, clientConn)
@@ -308,7 +314,7 @@ func TestProxy_Start_ServesUntilListenerCloses(t *testing.T) {
 	}()
 
 	clientConn, serverConn := net.Pipe()
-	conns <- newProxyConn(serverConn, "unused:5432", token.TLSClientModeNone, passwordAuth)
+	conns <- newProxyConn(serverConn, "unused:5432", token.TLSClientModeNone, passwordAuth, logging.NewNop())
 
 	testutil.AssertEOF(t, clientConn)
 
@@ -462,7 +468,7 @@ func TestProxy_ServeConn_NegotiateProtocolFails(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- proxy.serveConn(t.Context(), newProxyConn(serverConn, "unused:5432", token.TLSClientModeNone, passwordAuth))
+		done <- proxy.serveConn(t.Context(), newProxyConn(serverConn, "unused:5432", token.TLSClientModeNone, passwordAuth, logging.NewNop()))
 	}()
 
 	client := pgproto3.NewFrontend(clientConn, clientConn)
@@ -486,7 +492,7 @@ func TestProxy_ServeConn_CompleteLoginFails(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- proxy.serveConn(t.Context(), newProxyConn(serverConn, address, token.TLSClientModeNone, awsIAMAuth))
+		done <- proxy.serveConn(t.Context(), newProxyConn(serverConn, address, token.TLSClientModeNone, awsIAMAuth, logging.NewNop()))
 	}()
 
 	sendStartup(t, pgproto3.NewFrontend(clientConn, clientConn))

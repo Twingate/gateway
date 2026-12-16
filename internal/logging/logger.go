@@ -36,8 +36,6 @@ type Logger struct {
 	writers writers
 }
 
-// AuditLogger writes audit events. An audit line has no level: a failed event carries an error
-// label instead.
 type AuditLogger struct {
 	logger *zap.Logger
 }
@@ -55,7 +53,6 @@ func (l AuditLogger) Log(namespace, event string, fields ...zap.Field) {
 	l.logger.Info(namespace+"."+event, fields...)
 }
 
-// SessionLogger writes session recording lines, which have no level and no event.
 type SessionLogger struct {
 	logger *zap.Logger
 }

@@ -234,7 +234,7 @@ func TestProxyConn_Authenticate_BadRequest(t *testing.T) {
 		Conn:             conn,
 		TLSConfig:        serverTLSConfig,
 		ConnectValidator: mockValidator,
-		Logger:           logging.NewNop(),
+		logger:           logging.NewNop(),
 		tracker:          NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
 	}
 	defer proxyConn.Close()
@@ -319,7 +319,7 @@ func TestProxyConn_Authenticate_HealthCheck(t *testing.T) {
 		Conn:             conn,
 		TLSConfig:        serverTLSConfig,
 		ConnectValidator: mockValidator,
-		Logger:           logging.NewNop(),
+		logger:           logging.NewNop(),
 		tracker:          NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
 	}
 	defer proxyConn.Close()
@@ -405,7 +405,7 @@ func TestProxyConn_Authenticate_ValidConnectRequest(t *testing.T) {
 		Conn:             conn,
 		TLSConfig:        serverTLSConfig,
 		ConnectValidator: mockValidator,
-		Logger:           logger,
+		logger:           logger,
 		tracker:          NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
 	}
 	defer proxyConn.Close()
@@ -497,7 +497,7 @@ func TestProxyConn_Authenticate_FailedValidation(t *testing.T) {
 		Conn:             conn,
 		TLSConfig:        serverTLSConfig,
 		ConnectValidator: mockValidator,
-		Logger:           logger,
+		logger:           logger,
 		tracker:          NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
 	}
 	defer proxyConn.Close()

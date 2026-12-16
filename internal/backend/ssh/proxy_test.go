@@ -326,11 +326,13 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			core, logs := observer.New(zap.InfoLevel)
+			logger := logging.NewNop()
+			logger.Audit = logging.NewAuditLogger(zap.New(core))
 			sshProxy := newTestProxy(t)
 			upstreamAddr := tt.setup(t, sshProxy)
 
-			clientConn, serverConn := newDownstreamConn(t, upstreamAddr)
-			serverConn.Logger.Audit = logging.NewAuditLogger(zap.New(core))
+			clientConn, pipeConn := testutil.TCPPipe(t)
+			serverConn := newProxyConn(pipeConn, upstreamAddr, logger)
 
 			serveDone := make(chan error, 1)
 
@@ -664,11 +666,11 @@ const (
 
 // newProxyConn wraps conn in the frontend.ProxyConn the proxy serves, with test GAT claims and
 // the address of the upstream the proxy dials.
-func newProxyConn(conn net.Conn, upstreamAddr string) *frontend.ProxyConn {
+func newProxyConn(conn net.Conn, upstreamAddr string, logger logging.Logger) *frontend.ProxyConn {
 	upstreamHost, port, _ := net.SplitHostPort(upstreamAddr)
 	upstreamPort, _ := strconv.Atoi(port)
 
-	proxyConn := frontend.NewProxyConn(conn, nil, nil, logging.NewNop(),
+	proxyConn := frontend.NewProxyConn(conn, nil, nil, logger,
 		frontend.CreateProxyConnMetrics(prometheus.NewRegistry()))
 	proxyConn.Claims = &token.GATClaims{
 		Resource: token.Resource{
@@ -693,7 +695,7 @@ func newDownstreamConn(t *testing.T, upstreamAddr string) (client net.Conn, serv
 
 	clientConn, serverConn := testutil.TCPPipe(t)
 
-	return clientConn, newProxyConn(serverConn, upstreamAddr)
+	return clientConn, newProxyConn(serverConn, upstreamAddr, logging.NewNop())
 }
 
 // testListener is a real loopback listener presenting accepted connections as the frontend.Conn
@@ -731,7 +733,7 @@ func (l *testListener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 
-	proxyConn := newProxyConn(conn, l.upstreamAddr)
+	proxyConn := newProxyConn(conn, l.upstreamAddr, logging.NewNop())
 
 	if l.panicConns > 0 {
 		l.panicConns--
