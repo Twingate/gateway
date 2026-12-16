@@ -176,10 +176,11 @@ func TestListener_Serve_HTTPS(t *testing.T) {
 
 	kubernetesClaims := createClaims(t, token.ResourceTypeKubernetes)
 
-	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ logging.Logger) Conn {
+	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, logger logging.Logger) Conn {
 		return &mockProxyConn{
 			Conn:   conn,
 			Claims: kubernetesClaims,
+			Logger: logger,
 		}
 	}
 
@@ -228,10 +229,11 @@ func TestListener_Serve_SSH(t *testing.T) {
 
 	sshClaims := createClaims(t, token.ResourceTypeSSH)
 
-	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ logging.Logger) Conn {
+	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, logger logging.Logger) Conn {
 		return &mockProxyConn{
 			Conn:   conn,
 			Claims: sshClaims,
+			Logger: logger,
 		}
 	}
 
@@ -278,10 +280,11 @@ func TestListener_Serve_SSH(t *testing.T) {
 func TestListener_Serve_Healthz(t *testing.T) {
 	fixtures := createTestListenerWithChannels(t)
 
-	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ logging.Logger) Conn {
+	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, logger logging.Logger) Conn {
 		return &mockProxyConn{
 			Conn:      conn,
 			isHealthz: true,
+			Logger:    logger,
 		}
 	}
 
@@ -431,10 +434,11 @@ func TestListener_Serve_GracefulShutdown(t *testing.T) {
 		certManager: newTestCertManager(t, testTLSConfig),
 	}
 
-	listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ logging.Logger) Conn {
+	listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, logger logging.Logger) Conn {
 		return &mockProxyConn{
 			Conn:   conn,
 			Claims: kubernetesClaims,
+			Logger: logger,
 		}
 	}
 

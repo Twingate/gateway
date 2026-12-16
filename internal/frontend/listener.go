@@ -175,7 +175,7 @@ func (l *Listener) Serve(ctx context.Context, listener net.Listener) error {
 
 			if err := proxyConn.Authenticate(); err != nil {
 				if !errors.Is(err, io.EOF) {
-					connLogger.System.Error("Failed to authenticate connection", zap.Error(err))
+					proxyConn.GetLogger().System.Error("Failed to authenticate connection", zap.Error(err))
 				}
 
 				_ = proxyConn.Close()
@@ -198,7 +198,7 @@ func (l *Listener) Serve(ctx context.Context, listener net.Listener) error {
 			case channel <- proxyConn:
 				// delivered successfully
 			case <-ctx.Done():
-				l.logger.System.Debug("Context canceled before routing connection to backend")
+				proxyConn.GetLogger().System.Debug("Context canceled before routing connection to backend")
 
 				_ = proxyConn.Close()
 			}

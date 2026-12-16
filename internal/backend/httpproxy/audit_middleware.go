@@ -132,7 +132,7 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 			zap.String(fieldQuery, r.URL.RawQuery),
 		}
 
-		logger := conn.Logger
+		logger := conn.GetLogger()
 		// Session recordings share the request ID with the audit log, so a recording can be tied
 		// back to the request that started it.
 		logger.Session = logger.Session.With(zap.Dict(fieldHTTP, httpFields...))

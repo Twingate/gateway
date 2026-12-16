@@ -132,7 +132,7 @@ func NewNop() Logger {
 	}
 }
 
-// WithConn adds the connection fields to every logger. The system log gets no user or device.
+// WithConn adds the connection fields to every logger.
 func (l Logger) WithConn(connID string, claims *token.GATClaims) Logger {
 	connIDField := zap.String("conn_id", connID)
 	resourceField := zap.Object("resource", claims.Resource)
