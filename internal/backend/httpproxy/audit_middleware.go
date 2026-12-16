@@ -27,7 +27,8 @@ const (
 	fieldHTTP       = "http"
 	fieldID         = "id"
 	fieldMethod     = "method"
-	fieldURL        = "url"
+	fieldPath       = "path"
+	fieldQuery      = "query"
 	fieldProto      = "proto"
 	fieldDurationMS = "duration_ms"
 	fieldHeaders    = "headers"
@@ -128,8 +129,9 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 		httpFields := []zap.Field{
 			zap.String(fieldID, uuid.New().String()),
 			zap.String(fieldMethod, r.Method),
-			zap.String(fieldURL, r.URL.String()),
 			zap.String(fieldProto, r.Proto),
+			zap.String(fieldPath, r.URL.Path),
+			zap.String(fieldQuery, r.URL.RawQuery),
 		}
 
 		logger := config.logger

@@ -145,6 +145,7 @@ func TestConcurrentUsers(t *testing.T) {
 							t,
 							logs,
 							"/apis/authentication.k8s.io/v1/selfsubjectreviews",
+							"",
 							expectedUser,
 							expectedResource,
 							http.StatusCreated,
@@ -160,7 +161,8 @@ func TestConcurrentUsers(t *testing.T) {
 						testutil.AssertLogsForREST(
 							t,
 							logs,
-							"/api/v1/namespaces/default/pods?limit=500",
+							"/api/v1/namespaces/default/pods",
+							"limit=500",
 							expectedUser,
 							expectedResource,
 							http.StatusOK,
@@ -192,9 +194,9 @@ func TestConcurrentUsers(t *testing.T) {
 						testutil.AssertLogsForExecOrAttach(
 							t,
 							logs,
+							fmt.Sprintf("/api/v1/namespaces/default/pods/%s/exec", testutil.TestPodName),
 							fmt.Sprintf(
-								"/api/v1/namespaces/default/pods/%s/exec?command=sleep&command=2&container=%s&stderr=true&stdout=true",
-								testutil.TestPodName,
+								"command=sleep&command=2&container=%s&stderr=true&stdout=true",
 								testutil.TestPodName,
 							),
 							expectedUser,
@@ -228,9 +230,9 @@ func TestConcurrentUsers(t *testing.T) {
 						testutil.AssertLogsForExecOrAttach(
 							t,
 							logs,
+							fmt.Sprintf("/api/v1/namespaces/default/pods/%s/exec", testutil.TestPodName),
 							fmt.Sprintf(
-								"/api/v1/namespaces/default/pods/%s/exec?command=cat&command=%%2Fetc%%2Fhostname&container=%s&stderr=true&stdout=true",
-								testutil.TestPodName,
+								"command=cat&command=%%2Fetc%%2Fhostname&container=%s&stderr=true&stdout=true",
 								testutil.TestPodName,
 							),
 							expectedUser,

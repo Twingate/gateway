@@ -85,7 +85,7 @@ func TestAuditMiddleware(t *testing.T) {
 	resource := map[string]any{"id": "", "type": "", "address": ""}
 
 	logLine := func(category string, httpFields, fields map[string]any) map[string]any {
-		httpObject := map[string]any{"method": "GET", "url": "/api", "proto": "HTTP/1.1"}
+		httpObject := map[string]any{"method": "GET", "path": "/api", "query": "watch=true", "proto": "HTTP/1.1"}
 		maps.Copy(httpObject, httpFields)
 
 		line := map[string]any{
@@ -274,7 +274,7 @@ func TestAuditMiddleware(t *testing.T) {
 			}
 			conn := &frontend.ProxyConn{ID: "conn-id-1", Claims: claims}
 			ctx := context.WithValue(t.Context(), ConnContextKey{}, conn)
-			request := httptest.NewRequestWithContext(ctx, "GET", "/api", nil)
+			request := httptest.NewRequestWithContext(ctx, "GET", "/api?watch=true", nil)
 			request.Header.Set("Kubectl-Command", "kubectl exec")
 			request.Header.Set("Connection", "Upgrade")
 			request.Header.Set("Upgrade", "websocket")
