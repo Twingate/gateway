@@ -142,10 +142,10 @@ func TestSSH(t *testing.T) {
 	}
 	testutil.AssertLogsForSSHChannelRequests(t, env.logs, expectedUser, []testutil.SSHChannelRequestLog{
 		{Level: zap.InfoLevel, Request: map[string]any{
-			"type": "exec", "command": "whoami", "source": "downstream", "target": "upstream", "accepted": true,
+			"type": "exec", "source": "downstream", "exec": map[string]any{"command": "whoami"}, "accepted": true,
 		}},
 		{Level: zap.DebugLevel, Request: map[string]any{
-			"type": "exit-status", "source": "upstream", "target": "downstream",
+			"type": "exit-status", "source": "upstream",
 		}},
 	})
 
@@ -174,10 +174,10 @@ func TestSSH(t *testing.T) {
 
 	testutil.AssertLogsForSSHChannelRequests(t, env.logs, expectedUser, []testutil.SSHChannelRequestLog{
 		{Level: zap.InfoLevel, Request: map[string]any{
-			"type": "subsystem", "name": "sftp", "source": "downstream", "target": "upstream", "accepted": true,
+			"type": "subsystem", "source": "downstream", "subsystem": map[string]any{"name": "sftp"}, "accepted": true,
 		}},
 		{Level: zap.DebugLevel, Request: map[string]any{
-			"type": "exit-status", "source": "upstream", "target": "downstream",
+			"type": "exit-status", "source": "upstream",
 		}},
 	})
 
@@ -297,9 +297,9 @@ func TestSSHLocalPortForwarding(t *testing.T) {
 		"groups":   []any{"Engineering"},
 	}
 	expectedChannel := map[string]any{
+		"status": "opened",
 		"type":   "direct-tcpip",
 		"source": "downstream",
-		"target": "upstream",
 	}
 	testutil.AssertLogsForSSHChannel(t, env.logs, expectedUser, expectedChannel)
 }
@@ -435,14 +435,13 @@ func TestSSHRemotePortForwarding(t *testing.T) {
 	expectedGlobalRequest := map[string]any{
 		"type":   "tcpip-forward",
 		"source": "downstream",
-		"target": "upstream",
 	}
 	testutil.AssertLogsForSSHGlobalRequest(t, env.logs, expectedUser, expectedGlobalRequest)
 
 	expectedChannel := map[string]any{
+		"status": "opened",
 		"type":   "forwarded-tcpip",
 		"source": "upstream",
-		"target": "downstream",
 	}
 	testutil.AssertLogsForSSHChannel(t, env.logs, expectedUser, expectedChannel)
 }

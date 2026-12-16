@@ -134,7 +134,7 @@ type SSHChannelRequestLog struct {
 	Request map[string]any
 }
 
-// AssertLogsForSSHChannelRequests asserts that the observed "SSH channel request" logs are exactly
+// AssertLogsForSSHChannelRequests asserts that the observed "ssh.channel_request" logs are exactly
 // expectedRequests, in the order the gateway logged them. Each direction is logged by its own
 // goroutine, so an order across directions holds only for causally ordered requests, such as an
 // exec request and the exit-status that follows it.
@@ -146,7 +146,7 @@ func AssertLogsForSSHChannelRequests(
 ) {
 	t.Helper()
 
-	requestLogs := logs.FilterMessage("SSH channel request").All()
+	requestLogs := logs.FilterMessage("ssh.channel_request").All()
 	actualRequests := make([]SSHChannelRequestLog, 0, len(requestLogs))
 
 	for _, log := range requestLogs {
@@ -167,8 +167,8 @@ func AssertLogsForSSHChannelRequests(
 func AssertLogsForSSHChannel(t *testing.T, logs *observer.ObservedLogs, expectedUser, expectedChannel map[string]any) {
 	t.Helper()
 
-	channelLogs := logs.FilterMessage("SSH channel opened").All()
-	require.NotEmpty(t, channelLogs, "expected at least 1 'SSH channel opened' log")
+	channelLogs := logs.FilterMessage("ssh.channel").All()
+	require.NotEmpty(t, channelLogs, "expected at least 1 'ssh.channel' log")
 
 	// Find the first log entry matching expectedChannel (ignoring unrelated
 	// channels such as different channel types within the same connection).
@@ -196,7 +196,7 @@ func AssertLogsForSSHChannel(t *testing.T, logs *observer.ObservedLogs, expected
 		return
 	}
 
-	t.Errorf("no 'SSH channel opened' log matching %v", expectedChannel)
+	t.Errorf("no 'ssh.channel' log matching %v", expectedChannel)
 }
 
 func AssertLogsForSSHGlobalRequest(
@@ -206,8 +206,8 @@ func AssertLogsForSSHGlobalRequest(
 ) {
 	t.Helper()
 
-	globalRequestLogs := logs.FilterMessage("SSH global request").All()
-	require.NotEmpty(t, globalRequestLogs, "expected at least 1 'SSH global request' log")
+	globalRequestLogs := logs.FilterMessage("ssh.global_request").All()
+	require.NotEmpty(t, globalRequestLogs, "expected at least 1 'ssh.global_request' log")
 
 	// Find the first log entry matching expectedGlobalRequest (ignoring unrelated
 	// global requests such as hostkeys-00@openssh.com sent by OpenSSH).
@@ -235,7 +235,7 @@ func AssertLogsForSSHGlobalRequest(
 		return
 	}
 
-	t.Errorf("no 'SSH global request' log matching %v", expectedGlobalRequest)
+	t.Errorf("no 'ssh.global_request' log matching %v", expectedGlobalRequest)
 }
 
 type PostgreSQLAuditLog struct {

@@ -233,9 +233,10 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 	// downstream handshake succeeds first, then the error is surfaced, the downstream connection
 	// is torn down, and nothing is left tracked.
 	tests := []struct {
-		name    string
-		setup   func(t *testing.T, sshProxy *Proxy) string
-		wantErr string
+		name      string
+		setup     func(t *testing.T, sshProxy *Proxy) string
+		wantErr   string
+		wantLabel string
 	}{
 		{
 			name: "upstream config build failure",
@@ -253,7 +254,8 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 
 				return "unused:22"
 			},
-			wantErr: "failed to sign user certificate",
+			wantErr:   "failed to sign user certificate",
+			wantLabel: "upstream_config",
 		},
 		{
 			name: "upstream dial failure",
@@ -262,7 +264,8 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 
 				return closedPort(t)
 			},
-			wantErr: "connection refused",
+			wantErr:   "connection refused",
+			wantLabel: "unreachable_upstream",
 		},
 		{
 			name: "upstream SSH handshake failure",
@@ -287,7 +290,8 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 
 				return listener.Addr().String()
 			},
-			wantErr: "ssh: handshake failed",
+			wantErr:   "ssh: handshake failed",
+			wantLabel: "login_rejected",
 		},
 		{
 			name: "upstream host key not trusted",
@@ -301,7 +305,8 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 
 				return newEchoServer(t, caPublicKey(t, sshProxy.config.caProvider.gatewayUserCA())).addr
 			},
-			wantErr: "ssh: handshake failed",
+			wantErr:   "ssh: handshake failed",
+			wantLabel: "login_rejected",
 		},
 		{
 			name: "upstream rejects the proxy's user certificate",
@@ -312,13 +317,18 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 				// certificates.
 				return newEchoServer(t, testSigner(t).PublicKey()).addr
 			},
-			wantErr: "unable to authenticate",
+			wantErr:   "unable to authenticate",
+			wantLabel: "login_rejected",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sshProxy := newTestProxy(t)
+			core, logs := observer.New(zap.InfoLevel)
+			sshProxy := newTestProxyWithLogger(
+				t,
+				logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()},
+			)
 			upstreamAddr := tt.setup(t, sshProxy)
 
 			clientConn, serverConn := newDownstreamConn(t, upstreamAddr)
@@ -334,6 +344,10 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 			require.NoError(t, err)
 
 			require.ErrorContains(t, waitErr(t, serveDone), tt.wantErr)
+
+			connectLogs := logs.FilterMessage("ssh.connect").All()
+			require.Len(t, connectLogs, 1)
+			assert.Equal(t, tt.wantLabel, connectLogs[0].ContextMap()["error"])
 
 			// The downstream connection is torn down and was never tracked.
 			assertConnClosed(t, client.Conn)

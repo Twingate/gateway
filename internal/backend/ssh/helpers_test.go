@@ -24,7 +24,7 @@ const testTimeout = 5 * time.Second
 
 // testSSHContext is the connection-level audit context for pairs built by the test fixtures.
 var testSSHContext = &sshContext{
-	id:            "test-conn",
+	sessionID:     "test-conn",
 	username:      "testuser",
 	clientVersion: "SSH-2.0-client",
 	serverVersion: "SSH-2.0-server",
@@ -308,6 +308,25 @@ func waitDone(t *testing.T, done <-chan struct{}) {
 	case <-time.After(testTimeout):
 		t.Fatal("timed out waiting for done channel to close")
 	}
+}
+
+// observedChannelField returns the channel object of the single observed ssh.channel line with the
+// given status.
+func observedChannelField(t *testing.T, logs *observer.ObservedLogs, status string) map[string]any {
+	t.Helper()
+
+	var channelFields []map[string]any
+
+	for _, entry := range logs.FilterMessage("ssh.channel").All() {
+		sshField, _ := entry.ContextMap()["ssh"].(map[string]any)
+		if channelField, _ := sshField["channel"].(map[string]any); channelField["status"] == status {
+			channelFields = append(channelFields, channelField)
+		}
+	}
+
+	require.Len(t, channelFields, 1)
+
+	return channelFields[0]
 }
 
 // observedSSHField returns the "ssh" audit map of the single observed log entry with the given
