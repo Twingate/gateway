@@ -100,7 +100,8 @@ func TestProxy_StartFailure(t *testing.T) {
 func TestProxy_AcceptError(t *testing.T) {
 	// A non-ErrClosed accept error is logged and stops the loop.
 	core, logs := observer.New(zap.ErrorLevel)
-	logger := logging.Logger{System: zap.New(core), Audit: zap.NewNop(), Session: zap.NewNop()}
+	logger := logging.NewNop()
+	logger.System = zap.New(core)
 	sshProxy := newTestProxyWithLogger(t, logger)
 
 	listener := newTestListener(t, "unused:22")
@@ -325,13 +326,11 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			core, logs := observer.New(zap.InfoLevel)
-			sshProxy := newTestProxyWithLogger(
-				t,
-				logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()},
-			)
+			sshProxy := newTestProxy(t)
 			upstreamAddr := tt.setup(t, sshProxy)
 
 			clientConn, serverConn := newDownstreamConn(t, upstreamAddr)
+			serverConn.Logger.Audit = logging.NewAuditLogger(zap.New(core))
 
 			serveDone := make(chan error, 1)
 
@@ -669,7 +668,7 @@ func newProxyConn(conn net.Conn, upstreamAddr string) *frontend.ProxyConn {
 	upstreamHost, port, _ := net.SplitHostPort(upstreamAddr)
 	upstreamPort, _ := strconv.Atoi(port)
 
-	proxyConn := frontend.NewProxyConn(conn, nil, nil, zap.NewNop(),
+	proxyConn := frontend.NewProxyConn(conn, nil, nil, logging.NewNop(),
 		frontend.CreateProxyConnMetrics(prometheus.NewRegistry()))
 	proxyConn.Claims = &token.GATClaims{
 		Resource: token.Resource{

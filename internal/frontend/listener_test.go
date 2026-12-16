@@ -22,6 +22,7 @@ import (
 
 	"gateway/internal/config"
 	"gateway/internal/frontend/cert"
+	"gateway/internal/logging"
 	"gateway/internal/token"
 )
 
@@ -49,6 +50,7 @@ type mockProxyConn struct {
 	net.Conn
 
 	Claims *token.GATClaims
+	Logger logging.Logger
 
 	isClosed atomic.Bool
 
@@ -84,6 +86,10 @@ func (m *mockProxyConn) GetUpstreamAddress() string {
 
 func (m *mockProxyConn) GetToken() string {
 	return ""
+}
+
+func (m *mockProxyConn) GetLogger() logging.Logger {
+	return m.Logger
 }
 
 func (m *mockProxyConn) Authenticate() error {
@@ -147,7 +153,7 @@ func createTestListenerWithChannels(t *testing.T) *testListenerFixtures {
 	}
 
 	registry := prometheus.NewRegistry()
-	logger := zap.NewNop()
+	logger := logging.NewNop()
 	// Create listener with minimal config (we'll override the factory)
 	listener := &Listener{
 		channels:    channels,
@@ -170,7 +176,7 @@ func TestListener_Serve_HTTPS(t *testing.T) {
 
 	kubernetesClaims := createClaims(t, token.ResourceTypeKubernetes)
 
-	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ *zap.Logger) Conn {
+	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ logging.Logger) Conn {
 		return &mockProxyConn{
 			Conn:   conn,
 			Claims: kubernetesClaims,
@@ -222,7 +228,7 @@ func TestListener_Serve_SSH(t *testing.T) {
 
 	sshClaims := createClaims(t, token.ResourceTypeSSH)
 
-	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ *zap.Logger) Conn {
+	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ logging.Logger) Conn {
 		return &mockProxyConn{
 			Conn:   conn,
 			Claims: sshClaims,
@@ -272,7 +278,7 @@ func TestListener_Serve_SSH(t *testing.T) {
 func TestListener_Serve_Healthz(t *testing.T) {
 	fixtures := createTestListenerWithChannels(t)
 
-	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ *zap.Logger) Conn {
+	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ logging.Logger) Conn {
 		return &mockProxyConn{
 			Conn:      conn,
 			isHealthz: true,
@@ -355,9 +361,11 @@ func TestListener_UnsupportedResourceType(t *testing.T) {
 
 	registry := prometheus.NewRegistry()
 	core, logs := observer.New(zap.ErrorLevel)
+	logger := logging.NewNop()
+	logger.System = zap.New(core)
 	listener := &Listener{
 		channels:    channels,
-		logger:      zap.New(core),
+		logger:      logger,
 		metrics:     CreateProxyConnMetrics(registry),
 		certManager: newTestCertManager(t, testTLSConfig),
 	}
@@ -366,10 +374,11 @@ func TestListener_UnsupportedResourceType(t *testing.T) {
 
 	// Use a channel to safely pass the connection from the factory
 	connCreated := make(chan *mockProxyConn, 1)
-	listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ *zap.Logger) Conn {
+	listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, logger logging.Logger) Conn {
 		mockConn := &mockProxyConn{
 			Conn:   conn,
 			Claims: sshClaims,
+			Logger: logger,
 		}
 		connCreated <- mockConn
 
@@ -411,7 +420,7 @@ func TestListener_Serve_GracefulShutdown(t *testing.T) {
 		token.ResourceTypeKubernetes: httpChannel,
 	}
 
-	logger := zap.NewNop()
+	logger := logging.NewNop()
 
 	kubernetesClaims := createClaims(t, token.ResourceTypeKubernetes)
 
@@ -422,7 +431,7 @@ func TestListener_Serve_GracefulShutdown(t *testing.T) {
 		certManager: newTestCertManager(t, testTLSConfig),
 	}
 
-	listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ *zap.Logger) Conn {
+	listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, _ logging.Logger) Conn {
 		return &mockProxyConn{
 			Conn:   conn,
 			Claims: kubernetesClaims,

@@ -42,13 +42,13 @@ func TestNew(t *testing.T) {
 		},
 		{
 			name:      "audit",
-			logger:    logger.Audit,
+			logger:    logger.Audit.logger,
 			wantName:  "audit",
 			wantLevel: zapcore.InfoLevel,
 		},
 		{
 			name:      "session_recording",
-			logger:    logger.Session,
+			logger:    logger.Session.logger,
 			wantName:  "session_recording",
 			wantLevel: zapcore.InfoLevel,
 		},
@@ -92,15 +92,19 @@ func TestNew_EncodedLines(t *testing.T) {
 	require.NoError(t, err)
 
 	clock := zap.WithClock(fixedClock(time.Date(2026, 11, 25, 16, 30, 0, 123456789, time.FixedZone("", 8*60*60))))
-	connFields := ConnFields("conn-1", &token.GATClaims{
+	logger.System = logger.System.WithOptions(clock, zap.WithCaller(false))
+	logger.Audit.logger = logger.Audit.logger.WithOptions(clock)
+	logger.Session.logger = logger.Session.logger.WithOptions(clock)
+
+	logger = logger.WithConn("conn-1", &token.GATClaims{
 		User:     token.User{ID: "user-1", Username: "alex@acme.int", Groups: []string{"Engineering"}},
 		Device:   token.Device{ID: "device-1"},
 		Resource: token.Resource{ID: "resource-1", Type: token.ResourceTypeSSH, Address: "ssh.acme.int"},
 	})
 
-	logger.System.WithOptions(clock, zap.WithCaller(false)).Info("started")
-	logger.Audit.WithOptions(clock).With(connFields...).Info("connect")
-	logger.Session.WithOptions(clock).With(connFields...).Info("", zap.Int("asciicast_sequence_num", 1))
+	logger.System.Info("started")
+	logger.Audit.Log("ssh", "connect")
+	logger.Session.Log(zap.Int("asciicast_sequence_num", 1))
 	require.NoError(t, writer.Close())
 
 	content, err := io.ReadAll(reader)
@@ -123,11 +127,19 @@ func TestNew_EncodedLines(t *testing.T) {
 	resource := map[string]any{"id": "resource-1", "type": "SSH", "address": "ssh.acme.int"}
 
 	assert.Equal(t, []map[string]any{
-		{"ts": ts, "levelname": "info", "logger": "system", "message": "started", "version": version.Version},
+		{
+			"ts":        ts,
+			"levelname": "info",
+			"logger":    "system",
+			"message":   "started",
+			"version":   version.Version,
+			"conn_id":   "conn-1",
+			"resource":  resource,
+		},
 		{
 			"ts":       ts,
 			"category": "audit",
-			"event":    "connect",
+			"event":    "ssh.connect",
 			"version":  "1",
 			"conn_id":  "conn-1",
 			"user":     user,

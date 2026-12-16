@@ -38,7 +38,7 @@ var sessionFields = []zap.Field{
 }
 
 func newTestAuditor(core zapcore.Core) *auditor {
-	return newAuditor(zap.New(core), sessionFields)
+	return newAuditor(logging.NewAuditLogger(zap.New(core)), sessionFields)
 }
 
 func postgresqlFields(extra map[string]any) map[string]any {
@@ -70,10 +70,10 @@ func TestAuditor_PostgreSQLFields(t *testing.T) {
 	require.NoError(t, err)
 
 	claims := &token.GATClaims{Resource: token.Resource{ID: "resource-1", Address: "postgres.acme.int"}}
-	audit := newAuditor(logger.Audit.With(logging.ConnFields("test-conn-id", claims)...), sessionFields)
+	audit := newAuditor(logger.WithConn("test-conn-id", claims).Audit, sessionFields)
 
 	audit.onDownstreamMessage(&pgproto3.Query{String: "SELECT 1"})
-	require.NoError(t, logger.Audit.Sync())
+	require.NoError(t, logger.Close())
 
 	content, err := os.ReadFile(path) //nolint:gosec // G304: the audit log this test wrote to its temp directory
 	require.NoError(t, err)

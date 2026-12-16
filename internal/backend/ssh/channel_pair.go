@@ -27,7 +27,7 @@ var (
 
 // sessionRecorderFactory creates session recorders.
 type sessionRecorderFactory interface {
-	newRecorder(logger *zap.Logger) sessionrecorder.Recorder
+	newRecorder(logger logging.SessionLogger) sessionrecorder.Recorder
 }
 
 // defaultSessionRecorderFactory implements sessionRecorderFactory.
@@ -35,7 +35,7 @@ type defaultSessionRecorderFactory struct {
 	segment config.SessionRecordingSegmentConfig
 }
 
-func (f *defaultSessionRecorderFactory) newRecorder(logger *zap.Logger) sessionrecorder.Recorder {
+func (f *defaultSessionRecorderFactory) newRecorder(logger logging.SessionLogger) sessionrecorder.Recorder {
 	return sessionrecorder.New(logger, f.segment)
 }
 

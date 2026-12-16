@@ -17,6 +17,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"gateway/internal/logging"
 	"gateway/internal/token"
 )
 
@@ -43,6 +44,7 @@ type Conn interface {
 	GetRequestedHost() string
 	GetUpstreamAddress() string
 	GetToken() string
+	GetLogger() logging.Logger
 	Authenticate() error
 
 	Close() error
@@ -53,7 +55,7 @@ type ProxyConn struct {
 
 	TLSConfig        *tls.Config
 	ConnectValidator Validator
-	Logger           *zap.Logger
+	Logger           logging.Logger
 
 	ID            string
 	RequestedHost string
@@ -72,7 +74,7 @@ func NewProxyConn(
 	conn net.Conn,
 	tlsConfig *tls.Config,
 	validator Validator,
-	logger *zap.Logger,
+	logger logging.Logger,
 	metrics *ProxyConnMetrics,
 ) *ProxyConn {
 	return &ProxyConn{
@@ -121,6 +123,10 @@ func (p *ProxyConn) GetToken() string {
 	return p.Token
 }
 
+func (p *ProxyConn) GetLogger() logging.Logger {
+	return p.Logger
+}
+
 // Authenticate sets up TLS and processes the CONNECT message for authentication.
 func (p *ProxyConn) Authenticate() error {
 	_ = p.SetDeadline(time.Now().Add(defaultTimeout))
@@ -133,7 +139,7 @@ func (p *ProxyConn) Authenticate() error {
 	tlsConnectConn := tls.Server(p.Conn, p.TLSConfig)
 
 	if err := tlsConnectConn.Handshake(); err != nil {
-		p.Logger.Error("failed to perform TLS handshake", zap.Error(err))
+		p.Logger.System.Error("failed to perform TLS handshake", zap.Error(err))
 
 		return err
 	}
@@ -146,13 +152,13 @@ func (p *ProxyConn) Authenticate() error {
 
 	req, err := http.ReadRequest(bufReader)
 	if err != nil {
-		p.Logger.Error("failed to parse HTTP request", zap.Error(err))
+		p.Logger.System.Error("failed to parse HTTP request", zap.Error(err))
 
 		responseStr := "HTTP/1.1 400 Bad Request\r\n\r\n"
 
 		_, writeErr := tlsConnectConn.Write([]byte(responseStr))
 		if writeErr != nil {
-			p.Logger.Error("failed to write response", zap.Error(writeErr))
+			p.Logger.System.Error("failed to write response", zap.Error(writeErr))
 
 			return writeErr
 		}
@@ -168,7 +174,7 @@ func (p *ProxyConn) Authenticate() error {
 
 		_, writeErr := tlsConnectConn.Write([]byte(responseStr))
 		if writeErr != nil {
-			p.Logger.Error("failed to write response", zap.Error(writeErr))
+			p.Logger.System.Error("failed to write response", zap.Error(writeErr))
 
 			return writeErr
 		}
@@ -181,7 +187,7 @@ func (p *ProxyConn) Authenticate() error {
 	// get the keying material for the TLS session
 	ekm, err := ExportKeyingMaterial(tlsConnectConn)
 	if err != nil {
-		p.Logger.Error("failed to get keying material", zap.Error(err))
+		p.Logger.System.Error("failed to get keying material", zap.Error(err))
 
 		return err
 	}
@@ -195,44 +201,32 @@ func (p *ProxyConn) Authenticate() error {
 		if httpErr, ok := errors.AsType[*HTTPError](err); ok {
 			httpCode = httpErr.Code
 		} else {
-			p.Logger.Error("failed to parse CONNECT:", zap.Error(err))
+			p.Logger.System.Error("failed to parse CONNECT:", zap.Error(err))
 
 			httpCode = http.StatusBadRequest
 		}
 	}
 
-	if connectInfo.Claims != nil {
-		p.Logger = p.Logger.With(
-			zap.Object("user", connectInfo.Claims.User),
-		)
-	}
-
-	p.Logger = p.Logger.With(
-		zap.String("conn_id", connectInfo.ConnID),
-	)
-
+	logger := p.Logger.System.With(zap.String("conn_id", connectInfo.ConnID))
 	response := httpResponseString(httpCode)
 
 	_, writeErr := tlsConnectConn.Write([]byte(response))
 	if writeErr != nil {
-		p.Logger.Error("failed to write response", zap.Error(writeErr))
+		logger.Error("failed to write response", zap.Error(writeErr))
 
 		return writeErr
 	}
 
 	if err != nil {
-		p.Logger.Error("failed to serve request", zap.Error(err))
+		logger.Error("failed to serve request", zap.Error(err))
 
 		return err
 	}
 
 	p.tracker.RecordConnectMetrics(httpCode)
 
-	p.Logger.Info("Authenticated connection",
-		zap.String("resource_type", string(connectInfo.Claims.Resource.Type)),
-		zap.String("resource_address", connectInfo.Claims.Resource.Address),
-	)
 	p.setConnectInfo(connectInfo)
+	p.Logger.System.Info("Authenticated connection")
 
 	return nil
 }
@@ -243,6 +237,7 @@ func (p *ProxyConn) setConnectInfo(connectInfo Info) {
 	p.UpstreamHost = connectInfo.UpstreamHost
 	p.Claims = connectInfo.Claims
 	p.Token = connectInfo.Token
+	p.Logger = p.Logger.WithConn(connectInfo.ConnID, connectInfo.Claims)
 	p.Timer = time.AfterFunc(time.Until(connectInfo.Claims.ExpiresAt.Time), func() {
 		_ = p.Close()
 	})

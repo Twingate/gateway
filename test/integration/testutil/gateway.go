@@ -24,8 +24,8 @@ func NewObservedLogger() (logging.Logger, *observer.ObservedLogs) {
 
 	return logging.Logger{
 		System:  logger.Named(logging.SystemLoggerName),
-		Audit:   logger.Named(logging.AuditLoggerName),
-		Session: logger.Named(logging.SessionLoggerName),
+		Audit:   logging.NewAuditLogger(logger.Named(logging.AuditLoggerName)),
+		Session: logging.NewSessionLogger(logger.Named(logging.SessionLoggerName)),
 	}, logs
 }
 

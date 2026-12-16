@@ -30,10 +30,46 @@ const (
 
 type Logger struct {
 	System  *zap.Logger
-	Audit   *zap.Logger
-	Session *zap.Logger
+	Audit   AuditLogger
+	Session SessionLogger
 
 	writers writers
+}
+
+// AuditLogger writes audit events. An audit line has no level: a failed event carries an error
+// label instead.
+type AuditLogger struct {
+	logger *zap.Logger
+}
+
+func NewAuditLogger(logger *zap.Logger) AuditLogger {
+	return AuditLogger{logger: logger}
+}
+
+func (l AuditLogger) With(fields ...zap.Field) AuditLogger {
+	return AuditLogger{logger: l.logger.With(fields...)}
+}
+
+// Log writes the event namespace.event.
+func (l AuditLogger) Log(namespace, event string, fields ...zap.Field) {
+	l.logger.Info(namespace+"."+event, fields...)
+}
+
+// SessionLogger writes session recording lines, which have no level and no event.
+type SessionLogger struct {
+	logger *zap.Logger
+}
+
+func NewSessionLogger(logger *zap.Logger) SessionLogger {
+	return SessionLogger{logger: logger}
+}
+
+func (l SessionLogger) With(fields ...zap.Field) SessionLogger {
+	return SessionLogger{logger: l.logger.With(fields...)}
+}
+
+func (l SessionLogger) Log(fields ...zap.Field) {
+	l.logger.Info("", fields...)
 }
 
 // New builds the loggers from the log configuration. Categories configured with the same output
@@ -55,7 +91,7 @@ func New(cfg config.LogConfig) (Logger, error) {
 		return Logger{}, err
 	}
 
-	logger.Audit, err = w.newLogger(
+	audit, err := w.newLogger(
 		AuditLoggerName,
 		cfg.Audit.Output,
 		zapcore.InfoLevel,
@@ -68,7 +104,9 @@ func New(cfg config.LogConfig) (Logger, error) {
 		return Logger{}, err
 	}
 
-	logger.Session, err = w.newLogger(
+	logger.Audit = NewAuditLogger(audit)
+
+	session, err := w.newLogger(
 		SessionLoggerName,
 		cfg.SessionRecording.Output,
 		zapcore.InfoLevel,
@@ -81,21 +119,35 @@ func New(cfg config.LogConfig) (Logger, error) {
 		return Logger{}, err
 	}
 
+	logger.Session = NewSessionLogger(session)
+
 	return logger, nil
 }
 
 func NewNop() Logger {
-	return Logger{System: zap.NewNop(), Audit: zap.NewNop(), Session: zap.NewNop()}
+	return Logger{
+		System:  zap.NewNop(),
+		Audit:   NewAuditLogger(zap.NewNop()),
+		Session: NewSessionLogger(zap.NewNop()),
+	}
 }
 
-// ConnFields returns the fields every audit and session recording line of a connection carries.
-func ConnFields(connID string, claims *token.GATClaims) []zap.Field {
-	return []zap.Field{
-		zap.String("conn_id", connID),
+// WithConn adds the connection fields to every logger. The system log gets no user or device.
+func (l Logger) WithConn(connID string, claims *token.GATClaims) Logger {
+	connIDField := zap.String("conn_id", connID)
+	resourceField := zap.Object("resource", claims.Resource)
+	identityFields := []zap.Field{
+		connIDField,
 		zap.Object("user", claims.User),
 		zap.Object("device", claims.Device),
-		zap.Object("resource", claims.Resource),
+		resourceField,
 	}
+
+	l.System = l.System.With(connIDField, resourceField)
+	l.Audit = l.Audit.With(identityFields...)
+	l.Session = l.Session.With(identityFields...)
+
+	return l
 }
 
 // Close stops the timberjack writers so an ongoing backup compression for a file can finish.

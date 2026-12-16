@@ -17,6 +17,7 @@ import (
 
 	"gateway/internal/config"
 	"gateway/internal/frontend/cert"
+	"gateway/internal/logging"
 	"gateway/internal/token"
 )
 
@@ -68,7 +69,7 @@ func (l *ProtocolListener) Addr() net.Addr {
 	return l.addr
 }
 
-type ConnFactory func(net.Conn, *tls.Config, Validator, *zap.Logger) Conn
+type ConnFactory func(net.Conn, *tls.Config, Validator, logging.Logger) Conn
 
 type Listener struct {
 	channels map[token.ResourceType]chan<- Conn
@@ -77,7 +78,7 @@ type Listener struct {
 	certManager      *cert.Manager
 	tlsConfig        *tls.Config
 	connectValidator Validator
-	logger           *zap.Logger
+	logger           logging.Logger
 
 	// Factory method for creating ProxyConn
 	proxyConnFactory ConnFactory
@@ -92,7 +93,7 @@ func NewListener(
 	tlsCfg config.TLSConfig,
 	channels map[token.ResourceType]chan<- Conn,
 	registry *prometheus.Registry,
-	logger *zap.Logger,
+	logger logging.Logger,
 ) (*Listener, error) {
 	tokenParser, err := token.NewParser(ctx, token.ParserConfig{
 		Issuer:   twingateConfig.Issuer(),
@@ -103,7 +104,7 @@ func NewListener(
 		return nil, fmt.Errorf("failed to create token parser: %w", err)
 	}
 
-	certManager, err := cert.NewManager(tlsCfg, logger)
+	certManager, err := cert.NewManager(tlsCfg, logger.System)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create TLS certificate manager: %w", err)
 	}
@@ -128,7 +129,7 @@ func NewListener(
 		connectValidator: connectValidator,
 		logger:           logger,
 		metrics:          metrics,
-		proxyConnFactory: func(conn net.Conn, tlsConfig *tls.Config, connectValidator Validator, logger *zap.Logger) Conn {
+		proxyConnFactory: func(conn net.Conn, tlsConfig *tls.Config, connectValidator Validator, logger logging.Logger) Conn {
 			return NewProxyConn(conn, tlsConfig, connectValidator, logger, metrics)
 		},
 	}
@@ -155,25 +156,26 @@ func (l *Listener) Serve(ctx context.Context, listener net.Listener) error {
 		conn, err := listener.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
-				l.logger.Info("Listener closed")
+				l.logger.System.Info("Listener closed")
 
 				return nil
 			}
 
-			l.logger.Error("Failed to accept connection", zap.Error(err))
+			l.logger.System.Error("Failed to accept connection", zap.Error(err))
 
 			return err
 		}
 
-		connLogger := l.logger.With(zap.String("remote_addr", conn.RemoteAddr().String()))
-		connLogger.Debug("Accepted connection")
+		connLogger := l.logger
+		connLogger.System = connLogger.System.With(zap.String("remote_addr", conn.RemoteAddr().String()))
+		connLogger.System.Debug("Accepted connection")
 
 		wg.Go(func() {
 			proxyConn := l.proxyConnFactory(conn, l.tlsConfig, l.connectValidator, connLogger)
 
 			if err := proxyConn.Authenticate(); err != nil {
 				if !errors.Is(err, io.EOF) {
-					connLogger.Error("Failed to authenticate connection", zap.Error(err))
+					connLogger.System.Error("Failed to authenticate connection", zap.Error(err))
 				}
 
 				_ = proxyConn.Close()
@@ -185,7 +187,7 @@ func (l *Listener) Serve(ctx context.Context, listener net.Listener) error {
 			channel, exists := l.channels[resourceType]
 
 			if !exists {
-				connLogger.Error("Unsupported resource type", zap.String("resource_type", string(resourceType)))
+				proxyConn.GetLogger().System.Error("Unsupported resource type")
 
 				_ = proxyConn.Close()
 
@@ -196,7 +198,7 @@ func (l *Listener) Serve(ctx context.Context, listener net.Listener) error {
 			case channel <- proxyConn:
 				// delivered successfully
 			case <-ctx.Done():
-				l.logger.Debug("Context canceled before routing connection to backend")
+				l.logger.System.Debug("Context canceled before routing connection to backend")
 
 				_ = proxyConn.Close()
 			}

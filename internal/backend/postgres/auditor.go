@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"go.uber.org/zap"
+
+	"gateway/internal/logging"
 )
 
 // Audit log field names.
@@ -31,11 +33,11 @@ const maxAuditValueBytes = 64 * humanize.KiByte
 // auditor writes one audit line per client message and per statement result, as the relay
 // sees each one.
 type auditor struct {
-	logger        *zap.Logger
+	logger        logging.AuditLogger
 	sessionFields []zap.Field
 }
 
-func newAuditor(logger *zap.Logger, sessionFields []zap.Field) *auditor {
+func newAuditor(logger logging.AuditLogger, sessionFields []zap.Field) *auditor {
 	return &auditor{logger: logger, sessionFields: sessionFields}
 }
 
@@ -48,12 +50,12 @@ func (a *auditor) onDownstreamMessage(msg pgproto3.FrontendMessage) {
 	case *pgproto3.Query:
 		sql, truncated := stringField(fieldSQL, msg.String)
 
-		a.logger.Info("pg.query", zap.Dict(fieldPostgreSQL, a.postgresqlFields(sql, truncatedField(truncated))...))
+		a.logger.Log("pg", "query", zap.Dict(fieldPostgreSQL, a.postgresqlFields(sql, truncatedField(truncated))...))
 	case *pgproto3.Parse:
 		statement, statementTruncated := stringField(fieldStatementName, msg.Name)
 		sql, sqlTruncated := stringField(fieldSQL, msg.Query)
 
-		a.logger.Info("pg.parse", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
+		a.logger.Log("pg", "parse", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
 			statement, sql, truncatedField(statementTruncated, sqlTruncated),
 		)...))
 	case *pgproto3.Bind:
@@ -61,19 +63,19 @@ func (a *auditor) onDownstreamMessage(msg pgproto3.FrontendMessage) {
 		portal, portalTruncated := stringField(fieldPortalName, msg.DestinationPortal)
 		parameters, parametersTruncated := valueField("parameters", msg.ParameterFormatCodes, msg.Parameters)
 
-		a.logger.Info("pg.bind", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
+		a.logger.Log("pg", "bind", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
 			statement, portal, parameters, truncatedField(statementTruncated, portalTruncated, parametersTruncated),
 		)...))
 	case *pgproto3.Execute:
 		portal, truncated := stringField(fieldPortalName, msg.Portal)
 
-		a.logger.Info("pg.execute", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
+		a.logger.Log("pg", "execute", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
 			portal, zap.Uint32("max_rows", msg.MaxRows), truncatedField(truncated),
 		)...))
 	case *pgproto3.FunctionCall:
 		arguments, truncated := valueField("arguments", msg.ArgFormatCodes, msg.Arguments)
 
-		a.logger.Info("pg.function_call", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
+		a.logger.Log("pg", "function_call", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
 			zap.Uint32("function", msg.Function), arguments, truncatedField(truncated),
 		)...))
 	default:
@@ -91,15 +93,23 @@ func (a *auditor) onUpstreamMessage(msg pgproto3.BackendMessage) {
 			extraPostgreSQLFields = append(extraPostgreSQLFields, zap.Int64("row_count", rowCount))
 		}
 
-		a.logger.Info("pg.result", zap.Dict(fieldPostgreSQL, a.postgresqlFields(extraPostgreSQLFields...)...))
+		a.logger.Log("pg", "result", zap.Dict(fieldPostgreSQL, a.postgresqlFields(extraPostgreSQLFields...)...))
 	case *pgproto3.EmptyQueryResponse, *pgproto3.FunctionCallResponse:
-		a.logger.Info("pg.result", zap.Dict(fieldPostgreSQL, a.postgresqlFields()...))
+		a.logger.Log("pg", "result", zap.Dict(fieldPostgreSQL, a.postgresqlFields()...))
 	case *pgproto3.ErrorResponse:
-		a.logger.Info("pg.result", zap.Dict(fieldPostgreSQL, a.postgresqlFields(zap.String("error_code", msg.Code))...))
+		a.logger.Log(
+			"pg",
+			"result",
+			zap.Dict(fieldPostgreSQL, a.postgresqlFields(zap.String("error_code", msg.Code))...),
+		)
 	case *pgproto3.PortalSuspended:
-		a.logger.Info("pg.result", zap.Dict(fieldPostgreSQL, a.postgresqlFields(zap.Bool("portal_suspended", true))...))
+		a.logger.Log(
+			"pg",
+			"result",
+			zap.Dict(fieldPostgreSQL, a.postgresqlFields(zap.Bool("portal_suspended", true))...),
+		)
 	case *pgproto3.ReadyForQuery:
-		a.logger.Info("pg.ready", zap.Dict(fieldPostgreSQL, a.postgresqlFields()...))
+		a.logger.Log("pg", "ready", zap.Dict(fieldPostgreSQL, a.postgresqlFields()...))
 	default:
 		// DataRow and COPY data are never logged due to privacy and volume reasons. The rest
 		// (ParseComplete, BindComplete, CloseComplete, ParameterDescription, RowDescription, NoData,

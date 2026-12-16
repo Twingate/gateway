@@ -43,7 +43,7 @@ func newProxyConn(
 	upstreamHost, port, _ := net.SplitHostPort(upstreamAddr)
 	upstreamPort, _ := strconv.Atoi(port)
 
-	proxyConn := frontend.NewProxyConn(conn, nil, nil, zap.NewNop(),
+	proxyConn := frontend.NewProxyConn(conn, nil, nil, logging.NewNop(),
 		frontend.CreateProxyConnMetrics(prometheus.NewRegistry()))
 	proxyConn.Claims = &token.GATClaims{
 		Resource: token.Resource{
@@ -188,9 +188,10 @@ func serveSession(
 	t.Helper()
 
 	core, auditLogs := zapobserver.New(zap.InfoLevel)
-	proxy.config.logger.Audit = zap.New(core)
 	clientConn, serverConn := testutil.TCPPipe(t)
 	proxyConn := newProxyConn(serverConn, address, tlsMode, auth)
+	proxyConn.Logger.Audit = logging.NewAuditLogger(zap.New(core))
+	proxyConn.Logger = proxyConn.Logger.WithConn(proxyConn.ID, proxyConn.Claims)
 	done := make(chan error, 1)
 
 	go func() {

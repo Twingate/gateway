@@ -18,7 +18,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 	"k8s.io/apimachinery/pkg/util/wait"
 
@@ -140,13 +139,8 @@ func TestSSH(t *testing.T) {
 		"username": "alex@acme.com",
 		"groups":   []any{"OnCall", "Engineering"},
 	}
-	testutil.AssertLogsForSSHChannelRequests(t, env.logs, expectedUser, []testutil.SSHChannelRequestLog{
-		{Level: zap.InfoLevel, Request: map[string]any{
-			"type": "exec", "source": "downstream", "exec": map[string]any{"command": "whoami"}, "accepted": true,
-		}},
-		{Level: zap.DebugLevel, Request: map[string]any{
-			"type": "exit-status", "source": "upstream",
-		}},
+	testutil.AssertLogsForSSHChannelRequests(t, env.logs, expectedUser, []map[string]any{
+		{"type": "exec", "source": "downstream", "exec": map[string]any{"command": "whoami"}, "accepted": true},
 	})
 
 	// Clear existing logs
@@ -172,13 +166,8 @@ func TestSSH(t *testing.T) {
 	// Wait for logs to be flushed
 	time.Sleep(100 * time.Millisecond)
 
-	testutil.AssertLogsForSSHChannelRequests(t, env.logs, expectedUser, []testutil.SSHChannelRequestLog{
-		{Level: zap.InfoLevel, Request: map[string]any{
-			"type": "subsystem", "source": "downstream", "subsystem": map[string]any{"name": "sftp"}, "accepted": true,
-		}},
-		{Level: zap.DebugLevel, Request: map[string]any{
-			"type": "exit-status", "source": "upstream",
-		}},
+	testutil.AssertLogsForSSHChannelRequests(t, env.logs, expectedUser, []map[string]any{
+		{"type": "subsystem", "source": "downstream", "subsystem": map[string]any{"name": "sftp"}, "accepted": true},
 	})
 
 	// The gateway presents only its CA-signed host certificate, so a client that accepts

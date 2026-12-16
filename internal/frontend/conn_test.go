@@ -26,6 +26,7 @@ import (
 
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 
+	"gateway/internal/logging"
 	"gateway/internal/token"
 	"gateway/test/data"
 )
@@ -63,6 +64,7 @@ func TestProxyConn_setConnectInfo(t *testing.T) {
 		metrics := CreateProxyConnMetrics(prometheus.NewRegistry())
 		proxyConn := &ProxyConn{
 			Conn:    conn,
+			Logger:  logging.NewNop(),
 			tracker: NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
 		}
 
@@ -233,7 +235,7 @@ func TestProxyConn_Authenticate_BadRequest(t *testing.T) {
 		Conn:             conn,
 		TLSConfig:        serverTLSConfig,
 		ConnectValidator: mockValidator,
-		Logger:           zap.NewNop(),
+		Logger:           logging.NewNop(),
 		tracker:          NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
 	}
 	defer proxyConn.Close()
@@ -318,7 +320,7 @@ func TestProxyConn_Authenticate_HealthCheck(t *testing.T) {
 		Conn:             conn,
 		TLSConfig:        serverTLSConfig,
 		ConnectValidator: mockValidator,
-		Logger:           zap.NewNop(),
+		Logger:           logging.NewNop(),
 		tracker:          NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
 	}
 	defer proxyConn.Close()
@@ -397,7 +399,8 @@ func TestProxyConn_Authenticate_ValidConnectRequest(t *testing.T) {
 	// Create the ProxyConn from the accepted connection
 	metrics := CreateProxyConnMetrics(prometheus.NewRegistry())
 	core, logs := observer.New(zap.InfoLevel)
-	logger := zap.New(core)
+	logger := logging.NewNop()
+	logger.System = zap.New(core)
 
 	proxyConn := &ProxyConn{
 		Conn:             conn,
@@ -411,7 +414,12 @@ func TestProxyConn_Authenticate_ValidConnectRequest(t *testing.T) {
 	// Perform connection auth logic
 	require.NoError(t, proxyConn.Authenticate())
 	assert.Equal(t, claims, proxyConn.Claims)
-	assert.Equal(t, 1, logs.FilterMessage("Authenticated connection").Len())
+
+	authenticated := logs.FilterMessage("Authenticated connection").All()
+	require.Len(t, authenticated, 1)
+	assert.Contains(t, authenticated[0].ContextMap(), "conn_id")
+	assert.Contains(t, authenticated[0].ContextMap(), "resource")
+	assert.NotContains(t, authenticated[0].ContextMap(), "user")
 
 	<-done
 }
@@ -483,7 +491,8 @@ func TestProxyConn_Authenticate_FailedValidation(t *testing.T) {
 	// Create the ProxyConn from the accepted connection
 	metrics := CreateProxyConnMetrics(prometheus.NewRegistry())
 	core, logs := observer.New(zap.InfoLevel)
-	logger := zap.New(core)
+	logger := logging.NewNop()
+	logger.System = zap.New(core)
 
 	proxyConn := &ProxyConn{
 		Conn:             conn,

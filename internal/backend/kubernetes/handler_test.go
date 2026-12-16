@@ -12,15 +12,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 
 	"gateway/internal/frontend"
+	"gateway/internal/logging"
 	"gateway/internal/token"
 )
 
 func TestRewrite(t *testing.T) {
 	connMetrics := frontend.CreateProxyConnMetrics(prometheus.NewRegistry())
-	conn := frontend.NewProxyConn(nil, nil, nil, zap.NewNop(), connMetrics)
+	conn := frontend.NewProxyConn(nil, nil, nil, logging.NewNop(), connMetrics)
 	conn.RequestedHost = "kubernetes.default.svc"
 	conn.UpstreamHost = "kubernetes.default.svc"
 	conn.Claims = &token.GATClaims{
