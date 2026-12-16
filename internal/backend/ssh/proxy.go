@@ -233,7 +233,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 		logger.Audit.Info("ssh.disconnect", sshField)
 	}
 
-	return nil
+	return err
 }
 
 func closeOnPanic(logger *zap.Logger, closeFn func()) {
