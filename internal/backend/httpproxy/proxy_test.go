@@ -206,13 +206,13 @@ func TestProxy_AuditRedirectedRequest(t *testing.T) {
 	assert.Equal(t, "http.request", requestLog.Message)
 	request, ok := requestLog.ContextMap()["http"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "/test//path", request["url"])
+	assert.Equal(t, "/test//path", request["path"])
 
 	responseLog := logs.All()[1]
 	assert.Equal(t, "http.response", responseLog.Message)
 	response, ok := responseLog.ContextMap()["http"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "/test//path", response["url"])
+	assert.Equal(t, "/test//path", response["path"])
 	assert.Equal(t, int64(http.StatusTemporaryRedirect), response["status_code"])
 }
 

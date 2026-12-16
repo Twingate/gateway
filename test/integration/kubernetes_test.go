@@ -116,6 +116,7 @@ func TestKubernetes(t *testing.T) {
 		t,
 		logs,
 		"/apis/authentication.k8s.io/v1/selfsubjectreviews",
+		"",
 		expectedUser,
 		expectedResource,
 		http.StatusCreated,
@@ -139,7 +140,8 @@ func TestKubernetes(t *testing.T) {
 	testutil.AssertLogsForExecOrAttach(
 		t,
 		logs,
-		"/api/v1/namespaces/default/pods/test-pod/exec?command=cat&command=%2Fetc%2Fhostname&container=test-pod&stderr=true&stdout=true",
+		"/api/v1/namespaces/default/pods/test-pod/exec",
+		"command=cat&command=%2Fetc%2Fhostname&container=test-pod&stderr=true&stdout=true",
 		expectedUser,
 		expectedResource,
 		expectedHeader,
@@ -174,7 +176,8 @@ func TestKubernetes(t *testing.T) {
 	testutil.AssertLogsForExecOrAttach(
 		t,
 		logs,
-		"/api/v1/namespaces/default/pods/test-pod/attach?container=test-pod&stderr=true&stdout=true",
+		"/api/v1/namespaces/default/pods/test-pod/attach",
+		"container=test-pod&stderr=true&stdout=true",
 		expectedUser,
 		expectedResource,
 		expectedHeader,

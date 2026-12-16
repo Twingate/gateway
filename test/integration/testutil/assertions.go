@@ -50,25 +50,33 @@ func AssertGetPods(t *testing.T, output []byte) {
 	assert.Equal(t, "test-pod", podList.Items[0].Name)
 }
 
-func filterHTTPLogs(logs *observer.ObservedLogs, url string) []observer.LoggedEntry {
+func filterHTTPLogs(logs *observer.ObservedLogs, path, query string) []observer.LoggedEntry {
 	return logs.Filter(func(entry observer.LoggedEntry) bool {
 		httpFields, ok := entry.ContextMap()["http"].(map[string]any)
 
-		return ok && httpFields["url"] == url
+		return ok && httpFields["path"] == path && httpFields["query"] == query
 	}).All()
 }
 
 func AssertLogsForREST(
 	t *testing.T,
 	logs *observer.ObservedLogs,
-	expectedURL string,
+	expectedPath, expectedQuery string,
 	expectedUser, expectedResource map[string]any,
 	expectedStatusCode int,
 ) {
 	t.Helper()
 
-	expectedLogs := filterHTTPLogs(logs, expectedURL)
-	require.Len(t, expectedLogs, 2, "expected 2 logs for URL %s, user %v", expectedURL, expectedUser)
+	expectedLogs := filterHTTPLogs(logs, expectedPath, expectedQuery)
+	require.Len(
+		t,
+		expectedLogs,
+		2,
+		"expected 2 logs for path %s, query %s, user %v",
+		expectedPath,
+		expectedQuery,
+		expectedUser,
+	)
 
 	requestLog := expectedLogs[0]
 	assert.Equal(t, "http.request", requestLog.Message)
@@ -85,15 +93,23 @@ func AssertLogsForREST(
 func AssertLogsForExecOrAttach(
 	t *testing.T,
 	logs *observer.ObservedLogs,
-	expectedURL string,
+	expectedPath, expectedQuery string,
 	expectedUser, expectedResource map[string]any,
 	expectedAsciicastHeader sessionrecorder.AsciicastHeader,
 	expectedAsciicastEvents []string,
 ) {
 	t.Helper()
 
-	expectedLogs := filterHTTPLogs(logs, expectedURL)
-	require.Len(t, expectedLogs, 3, "expected 3 logs for URL %s, user %v", expectedURL, expectedUser)
+	expectedLogs := filterHTTPLogs(logs, expectedPath, expectedQuery)
+	require.Len(
+		t,
+		expectedLogs,
+		3,
+		"expected 3 logs for path %s, query %s, user %v",
+		expectedPath,
+		expectedQuery,
+		expectedUser,
+	)
 
 	requestLog := expectedLogs[0]
 	assert.Equal(t, "http.request", requestLog.Message)

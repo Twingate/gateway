@@ -162,7 +162,7 @@ func TestWebApp(t *testing.T) {
 		"type":    "WEB_APP",
 		"address": upstreamHost,
 	}
-	testutil.AssertLogsForREST(t, logs, "/", expectedUser, expectedResource, http.StatusOK)
+	testutil.AssertLogsForREST(t, logs, "/", "", expectedUser, expectedResource, http.StatusOK)
 }
 
 func TestWebApp_HTTP2(t *testing.T) { //nolint:tparallel // subtests share a transport and context closed by the parent
