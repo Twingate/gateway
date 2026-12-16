@@ -64,7 +64,6 @@ func TestProxyConn_setConnectInfo(t *testing.T) {
 		metrics := CreateProxyConnMetrics(prometheus.NewRegistry())
 		proxyConn := &ProxyConn{
 			Conn:    conn,
-			Logger:  logging.NewNop(),
 			tracker: NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
 		}
 

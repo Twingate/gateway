@@ -207,18 +207,23 @@ func (p *ProxyConn) Authenticate() error {
 		}
 	}
 
-	logger := p.Logger.System.With(zap.String("conn_id", connectInfo.ConnID))
+	if connectInfo.Claims != nil {
+		p.Logger = p.Logger.WithConn(connectInfo.ConnID, connectInfo.Claims)
+	} else {
+		p.Logger.System = p.Logger.System.With(zap.String("conn_id", connectInfo.ConnID))
+	}
+
 	response := httpResponseString(httpCode)
 
 	_, writeErr := tlsConnectConn.Write([]byte(response))
 	if writeErr != nil {
-		logger.Error("failed to write response", zap.Error(writeErr))
+		p.Logger.System.Error("failed to write response", zap.Error(writeErr))
 
 		return writeErr
 	}
 
 	if err != nil {
-		logger.Error("failed to serve request", zap.Error(err))
+		p.Logger.System.Error("failed to serve request", zap.Error(err))
 
 		return err
 	}
@@ -237,7 +242,6 @@ func (p *ProxyConn) setConnectInfo(connectInfo Info) {
 	p.UpstreamHost = connectInfo.UpstreamHost
 	p.Claims = connectInfo.Claims
 	p.Token = connectInfo.Token
-	p.Logger = p.Logger.WithConn(connectInfo.ConnID, connectInfo.Claims)
 	p.Timer = time.AfterFunc(time.Until(connectInfo.Claims.ExpiresAt.Time), func() {
 		_ = p.Close()
 	})
