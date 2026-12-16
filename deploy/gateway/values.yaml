@@ -334,7 +334,7 @@ tls:
   automation:
     enabled: false
     certificate:
-      # Subject common name is required when using `gcpPrivateCA` issuer.
+      # Subject common name is required when using `gcpPrivateCA` or `awsPrivateCA` issuer.
       commonName: ""
       ttl: "24h"
       key:
@@ -392,6 +392,21 @@ tls:
       #   caPoolId: "gateway-ca"
       #   # Pins issuance to one CA in the pool, bypassing the pool's load balancing
       #   issuingCertificateAuthorityId: ""
+
+      # AWS Private CA. Authenticates through the AWS default credential chain, such as IAM Roles
+      # for Service Accounts or EKS Pod Identity. The region comes from the ARN. The role needs
+      # `acm-pca:DescribeCertificateAuthority`, `acm-pca:IssueCertificate` and
+      # `acm-pca:GetCertificate` on the certificate authority. Fetch its CA certificate for
+      # `twingateOperator.gateway.certificateAuthority.certificate` with
+      # `aws acm-pca get-certificate-authority-certificate --certificate-authority-arn <arn> --query Certificate --output text`.
+      # awsPrivateCA:
+      #   certificateAuthorityArn: "arn:aws:acm-pca:eu-west-2:123456789012:certificate-authority/11111111-2222-3333-4444-555555555555"
+      #   # Defaults to AWS's EndEntityCertificate/V1
+      #   templateArn: ""
+      #   # Defaults to the certificate authority's own signing algorithm, e.g. SHA384WITHECDSA
+      #   signingAlgorithm: ""
+      #   # IAM role to assume first, for a certificate authority in another account
+      #   assumeRoleArn: ""
 
 # Gateway Service properties
 service:

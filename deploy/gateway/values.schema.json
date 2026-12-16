@@ -692,7 +692,7 @@
               "properties": {
                 "commonName": {
                   "type": "string",
-                  "description": "Subject common name of the certificate. Required when using `gcpPrivateCA` issuer.",
+                  "description": "Subject common name of the certificate. Required when using `gcpPrivateCA` or `awsPrivateCA` issuer.",
                   "default": ""
                 },
                 "ttl": {
@@ -841,6 +841,31 @@
                     }
                   },
                   "additionalProperties": false
+                },
+                "awsPrivateCA": {
+                  "type": "object",
+                  "description": "AWS Private CA. Authenticates through the AWS default credential chain, such as IAM Roles for Service Accounts or EKS Pod Identity.",
+                  "required": ["certificateAuthorityArn"],
+                  "properties": {
+                    "certificateAuthorityArn": {
+                      "type": "string",
+                      "description": "ARN of the certificate authority that signs the certificates. The Gateway calls AWS Private CA in the region named in this ARN.",
+                      "pattern": "^arn:[^:]+:acm-pca:[^:]+:[0-9]*:certificate-authority/.+$"
+                    },
+                    "templateArn": {
+                      "type": "string",
+                      "description": "ARN of the certificate template. Defaults to EndEntityCertificate/V1."
+                    },
+                    "signingAlgorithm": {
+                      "type": "string",
+                      "description": "Signing algorithm (e.g. SHA384WITHECDSA). The signing algorithm family (RSA or ECDSA) must match the algorithm family of the certificate authority's key. Defaults to the certificate authority's own."
+                    },
+                    "assumeRoleArn": {
+                      "type": "string",
+                      "description": "ARN of an IAM role to assume before calling AWS Private CA, for a certificate authority in another account."
+                    }
+                  },
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": false
@@ -857,12 +882,20 @@
                 "oneOf": [
                   {"required": ["local"]},
                   {"required": ["vault"]},
-                  {"required": ["gcpPrivateCA"]}
+                  {"required": ["gcpPrivateCA"]},
+                  {"required": ["awsPrivateCA"]}
                 ]
               }
             },
             "if": {
-              "properties": {"issuer": {"required": ["gcpPrivateCA"]}}
+              "properties": {
+                "issuer": {
+                  "anyOf": [
+                    {"required": ["gcpPrivateCA"]},
+                    {"required": ["awsPrivateCA"]}
+                  ]
+                }
+              }
             },
             "then": {
               "properties": {

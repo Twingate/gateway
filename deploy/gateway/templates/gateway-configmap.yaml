@@ -94,6 +94,19 @@ data:
             issuingCertificateAuthorityID: {{ . | quote }}
             {{- end }}
           {{- end }}
+          {{- with .Values.tls.automation.issuer.awsPrivateCA }}
+          awsPrivateCA:
+            certificateAuthorityArn: {{ required "tls.automation.issuer.awsPrivateCA.certificateAuthorityArn is required" .certificateAuthorityArn | quote }}
+            {{- with .templateArn }}
+            templateArn: {{ . | quote }}
+            {{- end }}
+            {{- with .signingAlgorithm }}
+            signingAlgorithm: {{ . | quote }}
+            {{- end }}
+            {{- with .assumeRoleArn }}
+            assumeRoleArn: {{ . | quote }}
+            {{- end }}
+          {{- end }}
       {{- end }}
 
     {{- with include "gateway.upstreamTrustedCABundleSources" . | fromJsonArray }}

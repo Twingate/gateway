@@ -1824,6 +1824,49 @@ func TestTLSAutomationConfig_Validate(t *testing.T) {
 			errContains: "certificate: required field is missing: commonName is required for gcpPrivateCA issuer",
 		},
 		{
+			name: "valid with awsPrivateCA issuer",
+			automation: TLSAutomationConfig{
+				Issuer: TLSIssuerConfig{AWSPrivateCA: &TLSAWSPrivateCAIssuerConfig{
+					CertificateAuthorityARN: validAWSCAARN,
+				}},
+				Certificate: TLSAutomationCertificateConfig{CommonName: "gateway.acme.int"},
+			},
+		},
+		{
+			name: "awsPrivateCA issuer missing common name",
+			automation: TLSAutomationConfig{
+				Issuer: TLSIssuerConfig{AWSPrivateCA: &TLSAWSPrivateCAIssuerConfig{
+					CertificateAuthorityARN: validAWSCAARN,
+				}},
+			},
+			wantErr:     true,
+			errContains: "certificate: required field is missing: commonName is required for awsPrivateCA issuer",
+		},
+		{
+			name: "invalid awsPrivateCA issuer",
+			automation: TLSAutomationConfig{
+				Issuer:      TLSIssuerConfig{AWSPrivateCA: &TLSAWSPrivateCAIssuerConfig{}},
+				Certificate: TLSAutomationCertificateConfig{CommonName: "gateway.acme.int"},
+			},
+			wantErr:     true,
+			errContains: "issuer: awsPrivateCA: required field is missing: certificateAuthorityArn",
+		},
+		{
+			name: "conflicting gcpPrivateCA and awsPrivateCA issuers",
+			automation: TLSAutomationConfig{
+				Issuer: TLSIssuerConfig{
+					GCPPrivateCA: &TLSGCPPrivateCAIssuerConfig{
+						Project:  "acme",
+						Location: "us-east1",
+						CAPoolID: "gateway",
+					},
+					AWSPrivateCA: &TLSAWSPrivateCAIssuerConfig{CertificateAuthorityARN: validAWSCAARN},
+				},
+			},
+			wantErr:     true,
+			errContains: "issuer: only one of",
+		},
+		{
 			name: "conflicting local, vault and gcpPrivateCA issuers",
 			automation: TLSAutomationConfig{
 				Issuer: TLSIssuerConfig{
@@ -1837,7 +1880,7 @@ func TestTLSAutomationConfig_Validate(t *testing.T) {
 				},
 			},
 			wantErr:     true,
-			errContains: "issuer: only one of 'local', 'vault' or 'gcpPrivateCA' can be specified",
+			errContains: "issuer: only one of 'local', 'vault', 'gcpPrivateCA' or 'awsPrivateCA' can be specified",
 		},
 		{
 			name: "vault issuer missing address",
@@ -2968,6 +3011,120 @@ func TestPostgreSQLCredential_Validate(t *testing.T) {
 				assert.Contains(t, err.Error(), tt.errContains)
 			} else {
 				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+const validAWSCAARN = "arn:aws:acm-pca:eu-west-2:123456789012:certificate-authority/11111111-2222-3333-4444-555555555555"
+
+func TestTLSAWSPrivateCAIssuerConfig_Validate(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     TLSAWSPrivateCAIssuerConfig
+		wantErr error
+		errText string
+	}{
+		{
+			name: "valid",
+			cfg:  TLSAWSPrivateCAIssuerConfig{CertificateAuthorityARN: validAWSCAARN},
+		},
+		{
+			name: "valid with all options",
+			cfg: TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: validAWSCAARN,
+				TemplateARN:             "arn:aws:acm-pca:::template/EndEntityCertificate/V1",
+				SigningAlgorithm:        "SHA384WITHECDSA",
+				AssumeRoleARN:           "arn:aws:iam::210987654321:role/gateway-ca",
+			},
+		},
+		{
+			name: "valid in another partition",
+			cfg: TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: "arn:aws-us-gov:acm-pca:us-gov-west-1:123456789012:certificate-authority/abc",
+			},
+		},
+		{
+			name:    "missing certificate authority ARN",
+			cfg:     TLSAWSPrivateCAIssuerConfig{},
+			wantErr: ErrRequired,
+			errText: "certificateAuthorityArn",
+		},
+		{
+			name:    "certificate authority ARN is not an ARN",
+			cfg:     TLSAWSPrivateCAIssuerConfig{CertificateAuthorityARN: "not-an-arn"},
+			wantErr: ErrInvalidARN,
+		},
+		{
+			name: "certificate authority ARN is for another service",
+			cfg: TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: "arn:aws:acm:eu-west-2:123456789012:certificate/abc",
+			},
+			wantErr: ErrInvalidARN,
+		},
+		{
+			name: "certificate authority ARN is not a certificate authority",
+			cfg: TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: "arn:aws:acm-pca:eu-west-2:123456789012:permission/abc",
+			},
+			wantErr: ErrInvalidARN,
+		},
+		{
+			name:    "invalid template ARN",
+			cfg:     TLSAWSPrivateCAIssuerConfig{CertificateAuthorityARN: validAWSCAARN, TemplateARN: "nope"},
+			wantErr: ErrInvalidARN,
+			errText: "templateArn",
+		},
+		{
+			name: "template ARN is not a template",
+			cfg: TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: validAWSCAARN,
+				TemplateARN:             validAWSCAARN,
+			},
+			wantErr: ErrInvalidARN,
+			errText: "templateArn",
+		},
+		{
+			name: "assume role ARN is an IAM user",
+			cfg: TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: validAWSCAARN,
+				AssumeRoleARN:           "arn:aws:iam::210987654321:user/gateway",
+			},
+			wantErr: ErrInvalidARN,
+			errText: "assumeRoleArn",
+		},
+		{
+			name: "assume role ARN is not an IAM ARN",
+			cfg: TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: validAWSCAARN,
+				AssumeRoleARN:           validAWSCAARN,
+			},
+			wantErr: ErrInvalidARN,
+			errText: "assumeRoleArn",
+		},
+		{
+			name: "invalid signing algorithm",
+			cfg: TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: validAWSCAARN,
+				SigningAlgorithm:        "MD5WITHRSA",
+			},
+			wantErr: ErrInvalidSigningAlgorithm,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.cfg.Validate()
+			if tt.wantErr == nil {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.ErrorIs(t, err, tt.wantErr)
+
+			if tt.errText != "" {
+				assert.ErrorContains(t, err, tt.errText)
 			}
 		})
 	}

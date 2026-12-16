@@ -11,9 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
+	"github.com/aws/aws-sdk-go-v2/service/acmpca/types"
 	"github.com/dustin/go-humanize"
 	"github.com/hashicorp/go-retryablehttp"
 	"go.uber.org/zap"
@@ -35,6 +38,8 @@ var (
 	ErrDuplicateTLSCert                 = errors.New("duplicate certificateFile")
 	ErrInvalidSSHKeyType                = errors.New("invalid SSH key type")
 	ErrNegativeTTL                      = errors.New("TTL must be non-negative")
+	ErrInvalidARN                       = errors.New("invalid ARN")
+	ErrInvalidSigningAlgorithm          = errors.New("invalid signing algorithm")
 )
 
 // networkRegexp matches a twingate.network slug: 1-63 lowercase alphanumeric characters.
@@ -194,7 +199,7 @@ type TLSAutomationConfig struct {
 
 type TLSAutomationCertificateConfig struct {
 	// CommonName is the common name in the TLS certificate. It is required only for the gcpPrivateCA
-	// issuer.
+	// and awsPrivateCA issuers.
 	CommonName string                  `yaml:"commonName"`
 	TTL        time.Duration           `yaml:"ttl"        jsonschema:"default=24h"`
 	Key        TLSCertificateKeyConfig `yaml:"key"`
@@ -207,12 +212,13 @@ type TLSCertificateKeyConfig struct {
 	Bits int `yaml:"bits"`
 }
 
-// TLSIssuerConfig configures the CA that signs automated certificates. Exactly one of local, vault
-// or gcpPrivateCA must be set.
+// TLSIssuerConfig configures the CA that signs automated certificates. Exactly one of local, vault,
+// gcpPrivateCA or awsPrivateCA must be set.
 type TLSIssuerConfig struct {
 	Local        *TLSLocalIssuerConfig        `yaml:"local,omitempty"`
 	Vault        *TLSVaultIssuerConfig        `yaml:"vault,omitempty"`
 	GCPPrivateCA *TLSGCPPrivateCAIssuerConfig `yaml:"gcpPrivateCA,omitempty"`
+	AWSPrivateCA *TLSAWSPrivateCAIssuerConfig `yaml:"awsPrivateCA,omitempty"`
 }
 
 // TLSLocalIssuerConfig configures a CA that signs locally on the Gateway, using the CA certificate
@@ -243,6 +249,26 @@ type TLSGCPPrivateCAIssuerConfig struct {
 	// The path to a Google Cloud credentials file. When it is omitted, Application Default
 	// Credentials are used.
 	CredentialsFile string `yaml:"credentialsFile,omitempty"`
+}
+
+// TLSAWSPrivateCAIssuerConfig configures a certificate authority in AWS Private CA, see
+// https://docs.aws.amazon.com/privateca/latest/userguide/PcaWelcome.html
+//
+// Credentials come from the AWS default credential chain, such as IAM Roles for Service Accounts
+// or EKS Pod Identity. The region is taken from the certificate authority ARN.
+type TLSAWSPrivateCAIssuerConfig struct {
+	// The ARN of the certificate authority that signs the certificates.
+	CertificateAuthorityARN string `yaml:"certificateAuthorityArn" jsonschema:"required"`
+	// The ARN of the certificate template. When it is omitted, AWS Private CA uses
+	// EndEntityCertificate/V1.
+	TemplateARN string `yaml:"templateArn,omitempty"`
+	// The algorithm that signs the certificates, such as SHA384WITHECDSA. Its family (RSA or ECDSA)
+	// must match the family of the certificate authority's key. When it is omitted, the certificate
+	// authority's own signing algorithm is used.
+	SigningAlgorithm string `yaml:"signingAlgorithm,omitempty"`
+	// The ARN of an IAM role to assume before calling AWS Private CA, for a certificate authority
+	// in another account.
+	AssumeRoleARN string `yaml:"assumeRoleArn,omitempty"`
 }
 
 // KubernetesConfig configures proxying to Kubernetes API servers.
@@ -792,7 +818,7 @@ var (
 	)
 	ErrMissingTLSIssuerConfig     = errors.New("at least one TLS issuer must be configured")
 	ErrConflictingTLSIssuerConfig = errors.New(
-		"only one of 'local', 'vault' or 'gcpPrivateCA' can be specified for TLS issuer config",
+		"only one of 'local', 'vault', 'gcpPrivateCA' or 'awsPrivateCA' can be specified for TLS issuer config",
 	)
 	ErrInvalidTLSKeyType = errors.New("invalid TLS key type")
 	errShortTTL          = errors.New("TTL is too short")
@@ -865,6 +891,10 @@ func (a *TLSAutomationConfig) Validate() error {
 		return fmt.Errorf("certificate: %w: commonName is required for gcpPrivateCA issuer", ErrRequired)
 	}
 
+	if a.Issuer.AWSPrivateCA != nil && a.Certificate.CommonName == "" {
+		return fmt.Errorf("certificate: %w: commonName is required for awsPrivateCA issuer", ErrRequired)
+	}
+
 	return nil
 }
 
@@ -894,7 +924,7 @@ func (k *TLSCertificateKeyConfig) Validate() error {
 }
 
 func (i *TLSIssuerConfig) Validate() error {
-	switch configured := countTrue(i.Local != nil, i.Vault != nil, i.GCPPrivateCA != nil); {
+	switch configured := countTrue(i.Local != nil, i.Vault != nil, i.GCPPrivateCA != nil, i.AWSPrivateCA != nil); {
 	case configured == 0:
 		return ErrMissingTLSIssuerConfig
 	case configured > 1:
@@ -916,6 +946,12 @@ func (i *TLSIssuerConfig) Validate() error {
 	if i.GCPPrivateCA != nil {
 		if err := i.GCPPrivateCA.Validate(); err != nil {
 			return fmt.Errorf("gcpPrivateCA: %w", err)
+		}
+	}
+
+	if i.AWSPrivateCA != nil {
+		if err := i.AWSPrivateCA.Validate(); err != nil {
+			return fmt.Errorf("awsPrivateCA: %w", err)
 		}
 	}
 
@@ -969,6 +1005,47 @@ func (g *TLSGCPPrivateCAIssuerConfig) Validate() error {
 
 	if g.CAPoolID == "" {
 		return fmt.Errorf("%w: caPoolID", ErrRequired)
+	}
+
+	return nil
+}
+
+// The service names in the ARNs of the AWS resources an awsPrivateCA issuer refers to.
+const (
+	arnServiceACMPCA = "acm-pca"
+	arnServiceIAM    = "iam"
+)
+
+func (a *TLSAWSPrivateCAIssuerConfig) Validate() error {
+	if a.CertificateAuthorityARN == "" {
+		return fmt.Errorf("%w: certificateAuthorityArn", ErrRequired)
+	}
+
+	caARN, err := arn.Parse(a.CertificateAuthorityARN)
+	if err != nil || caARN.Service != arnServiceACMPCA ||
+		!strings.HasPrefix(caARN.Resource, "certificate-authority/") ||
+		caARN.Region == "" {
+		return fmt.Errorf("%w: certificateAuthorityArn %q must be an AWS Private CA certificate authority ARN",
+			ErrInvalidARN, a.CertificateAuthorityARN)
+	}
+
+	if a.TemplateARN != "" {
+		if templateARN, err := arn.Parse(a.TemplateARN); err != nil || templateARN.Service != arnServiceACMPCA ||
+			!strings.HasPrefix(templateARN.Resource, "template/") {
+			return fmt.Errorf("%w: templateArn %q must be an AWS Private CA template ARN", ErrInvalidARN, a.TemplateARN)
+		}
+	}
+
+	if a.AssumeRoleARN != "" {
+		if roleARN, err := arn.Parse(a.AssumeRoleARN); err != nil || roleARN.Service != arnServiceIAM ||
+			!strings.HasPrefix(roleARN.Resource, "role/") {
+			return fmt.Errorf("%w: assumeRoleArn %q must be an IAM role ARN", ErrInvalidARN, a.AssumeRoleARN)
+		}
+	}
+
+	if a.SigningAlgorithm != "" &&
+		!slices.Contains(types.SigningAlgorithm("").Values(), types.SigningAlgorithm(a.SigningAlgorithm)) {
+		return fmt.Errorf("%w: %q", ErrInvalidSigningAlgorithm, a.SigningAlgorithm)
 	}
 
 	return nil

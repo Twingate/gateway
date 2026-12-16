@@ -81,5 +81,9 @@ vault read {{ with .namespace }}-namespace={{ . }} {{ end }}-field=certificate {
 
 gcloud privateca pools get-ca-certs {{ .caPoolId }} --project {{ .project }} --location {{ .location }}
 {{- end }}
+{{- with .Values.tls.automation.issuer.awsPrivateCA }} Fetch it from AWS Private CA with:
+
+aws acm-pca get-certificate-authority-certificate --certificate-authority-arn {{ .certificateAuthorityArn }} --query Certificate --output text
+{{- end }}
 {{- end }}
 {{- end }}
