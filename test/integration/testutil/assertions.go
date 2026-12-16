@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -100,11 +101,18 @@ func AssertLogsForExecOrAttach(
 ) {
 	t.Helper()
 
-	expectedLogs := filterHTTPLogs(logs, expectedPath, expectedQuery)
-	require.Len(
+	var expectedLogs []observer.LoggedEntry
+
+	// The session recording is logged when the gateway closes the connection, after kubectl may have returned.
+	require.Eventually(
 		t,
-		expectedLogs,
-		3,
+		func() bool {
+			expectedLogs = filterHTTPLogs(logs, expectedPath, expectedQuery)
+
+			return len(expectedLogs) == 3
+		},
+		5*time.Second,
+		10*time.Millisecond,
 		"expected 3 logs for path %s, query %s, user %v",
 		expectedPath,
 		expectedQuery,
