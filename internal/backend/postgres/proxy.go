@@ -240,17 +240,17 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 		zap.String("database", dbConn.Config.Database),
 		zap.Uint32("process_id", dbConn.PID),
 	}
-	postgresqlFields := zap.Dict(fieldPostgreSQL, sessionFields...)
+	postgresqlField := zap.Dict(fieldPostgreSQL, sessionFields...)
 
-	logger.Audit.Info("pg.connect", postgresqlFields)
+	logger.Audit.Info("pg.connect", postgresqlField)
 
 	relay := newRelay(logger.System, downstream, dbConn, newAuditor(logger.Audit, sessionFields))
 
 	err = relay.serve(ctx)
 	if err != nil {
-		logger.Audit.Error("pg.disconnect", postgresqlFields, zap.String("error", "relay_failed"))
+		logger.Audit.Error("pg.disconnect", postgresqlField, zap.String("error", "relay_failed"))
 	} else {
-		logger.Audit.Info("pg.disconnect", postgresqlFields)
+		logger.Audit.Info("pg.disconnect", postgresqlField)
 	}
 
 	return err
