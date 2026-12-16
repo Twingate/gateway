@@ -3076,6 +3076,24 @@ func TestTLSAWSPrivateCAIssuerConfig_Validate(t *testing.T) {
 			errText: "templateArn",
 		},
 		{
+			name: "template ARN is not a template",
+			cfg: TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: validAWSCAARN,
+				TemplateARN:             validAWSCAARN,
+			},
+			wantErr: ErrInvalidARN,
+			errText: "templateArn",
+		},
+		{
+			name: "assume role ARN is an IAM user",
+			cfg: TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: validAWSCAARN,
+				AssumeRoleARN:           "arn:aws:iam::210987654321:user/gateway",
+			},
+			wantErr: ErrInvalidARN,
+			errText: "assumeRoleArn",
+		},
+		{
 			name: "assume role ARN is not an IAM ARN",
 			cfg: TLSAWSPrivateCAIssuerConfig{
 				CertificateAuthorityARN: validAWSCAARN,

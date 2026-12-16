@@ -849,7 +849,7 @@
                   "properties": {
                     "certificateAuthorityArn": {
                       "type": "string",
-                      "description": "ARN of the certificate authority that signs the certificates. The region is taken from it.",
+                      "description": "ARN of the certificate authority that signs the certificates. The Gateway calls AWS Private CA in the region named in this ARN.",
                       "pattern": "^arn:[^:]+:acm-pca:[^:]+:[0-9]*:certificate-authority/.+$"
                     },
                     "templateArn": {
@@ -858,7 +858,7 @@
                     },
                     "signingAlgorithm": {
                       "type": "string",
-                      "description": "Signing algorithm, which must match the certificate authority's key (e.g. `SHA384WITHECDSA`). Defaults to the certificate authority's own."
+                      "description": "Signing algorithm (e.g. SHA384WITHECDSA). The signing algorithm family (RSA or ECDSA) must match the algorithm family of the certificate authority's key. Defaults to the certificate authority's own."
                     },
                     "assumeRoleArn": {
                       "type": "string",

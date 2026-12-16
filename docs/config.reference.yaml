@@ -313,9 +313,9 @@ tls:
         # EndEntityCertificate/V1.
         templateArn: ""
 
-        # The algorithm that signs the certificates, such as SHA384WITHECDSA. It must match the
-        # certificate authority's key. When it is omitted, the certificate authority's own signing
-        # algorithm is used.
+        # The algorithm that signs the certificates, such as SHA384WITHECDSA. Its family (RSA or
+        # ECDSA) must match the family of the certificate authority's key. When it is omitted, the
+        # certificate authority's own signing algorithm is used.
         signingAlgorithm: ""
 
         # The ARN of an IAM role to assume before calling AWS Private CA, for a certificate

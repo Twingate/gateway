@@ -29,6 +29,9 @@ const (
 	awsIssueMinDelay = 100 * time.Millisecond
 	awsIssueMaxDelay = 1 * time.Second
 	awsIssueMaxWait  = 15 * time.Second
+	// The handshake's context is never canceled and the SDK's HTTP client has no response timeout,
+	// so a stalled IssueCertificate call needs its own deadline.
+	awsIssueCallTimeout = 10 * time.Second
 )
 
 var (
@@ -81,15 +84,9 @@ func newAWSPrivateIssuer(cfg *config.TLSAWSPrivateCAIssuerConfig) *awsPrivateIss
 // ARN, missing permission or disabled authority fails at startup instead of on the first handshake.
 func (a *awsPrivateIssuer) run(ctx context.Context) error {
 	if a.client == nil {
-		awsConfig, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(a.region))
+		awsConfig, err := a.loadAWSConfig(ctx)
 		if err != nil {
-			return fmt.Errorf("failed to load AWS config: %w", err)
-		}
-
-		if a.assumeRoleARN != "" {
-			awsConfig.Credentials = aws.NewCredentialsCache(
-				stscreds.NewAssumeRoleProvider(sts.NewFromConfig(awsConfig), a.assumeRoleARN),
-			)
+			return err
 		}
 
 		a.client = acmpca.NewFromConfig(awsConfig)
@@ -116,6 +113,23 @@ func (a *awsPrivateIssuer) run(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// loadAWSConfig loads the default AWS configuration for the certificate authority's region, assuming
+// the configured role when there is one.
+func (a *awsPrivateIssuer) loadAWSConfig(ctx context.Context) (aws.Config, error) {
+	awsConfig, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(a.region))
+	if err != nil {
+		return aws.Config{}, fmt.Errorf("failed to load AWS config: %w", err)
+	}
+
+	if a.assumeRoleARN != "" {
+		awsConfig.Credentials = aws.NewCredentialsCache(
+			stscreds.NewAssumeRoleProvider(sts.NewFromConfig(awsConfig), a.assumeRoleARN),
+		)
+	}
+
+	return awsConfig, nil
 }
 
 // sign has the certificate authority sign the request. AWS issues asynchronously, so it waits for
@@ -149,7 +163,10 @@ func (a *awsPrivateIssuer) sign(
 		input.TemplateArn = aws.String(a.templateARN)
 	}
 
-	issued, err := a.client.IssueCertificate(ctx, input)
+	issueCtx, cancel := context.WithTimeout(ctx, awsIssueCallTimeout)
+	defer cancel()
+
+	issued, err := a.client.IssueCertificate(issueCtx, input)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to issue certificate: %w", err)
 	}
@@ -162,6 +179,7 @@ func (a *awsPrivateIssuer) sign(
 	waiter := acmpca.NewCertificateIssuedWaiter(a.client, func(o *acmpca.CertificateIssuedWaiterOptions) {
 		o.MinDelay = awsIssueMinDelay
 		o.MaxDelay = awsIssueMaxDelay
+		o.Retryable = retryWhileIssuing
 	})
 
 	fetched, err := waiter.WaitForOutput(ctx, getInput, awsIssueMaxWait)
@@ -182,4 +200,24 @@ func (a *awsPrivateIssuer) sign(
 	}
 
 	return leaf, chain[1:], nil
+}
+
+// retryWhileIssuing retries only while AWS is still issuing the certificate. The SDK's default
+// replaces an AccessDeniedException with a bare "waiter state transitioned to Failure", which hides
+// the missing permission from the operator.
+func retryWhileIssuing(
+	_ context.Context,
+	_ *acmpca.GetCertificateInput,
+	_ *acmpca.GetCertificateOutput,
+	err error,
+) (bool, error) {
+	if err == nil {
+		return false, nil
+	}
+
+	if _, ok := errors.AsType[*types.RequestInProgressException](err); ok {
+		return true, nil
+	}
+
+	return false, err
 }

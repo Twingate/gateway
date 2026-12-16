@@ -262,9 +262,9 @@ type TLSAWSPrivateCAIssuerConfig struct {
 	// The ARN of the certificate template. When it is omitted, AWS Private CA uses
 	// EndEntityCertificate/V1.
 	TemplateARN string `yaml:"templateArn,omitempty"`
-	// The algorithm that signs the certificates, such as SHA384WITHECDSA. It must match the
-	// certificate authority's key. When it is omitted, the certificate authority's own
-	// signing algorithm is used.
+	// The algorithm that signs the certificates, such as SHA384WITHECDSA. Its family (RSA or ECDSA)
+	// must match the family of the certificate authority's key. When it is omitted, the certificate
+	// authority's own signing algorithm is used.
 	SigningAlgorithm string `yaml:"signingAlgorithm,omitempty"`
 	// The ARN of an IAM role to assume before calling AWS Private CA, for a certificate authority
 	// in another account.
@@ -1010,26 +1010,35 @@ func (g *TLSGCPPrivateCAIssuerConfig) Validate() error {
 	return nil
 }
 
+// The service names in the ARNs of the AWS resources an awsPrivateCA issuer refers to.
+const (
+	arnServiceACMPCA = "acm-pca"
+	arnServiceIAM    = "iam"
+)
+
 func (a *TLSAWSPrivateCAIssuerConfig) Validate() error {
 	if a.CertificateAuthorityARN == "" {
 		return fmt.Errorf("%w: certificateAuthorityArn", ErrRequired)
 	}
 
 	caARN, err := arn.Parse(a.CertificateAuthorityARN)
-	if err != nil || caARN.Service != "acm-pca" || !strings.HasPrefix(caARN.Resource, "certificate-authority/") ||
+	if err != nil || caARN.Service != arnServiceACMPCA ||
+		!strings.HasPrefix(caARN.Resource, "certificate-authority/") ||
 		caARN.Region == "" {
 		return fmt.Errorf("%w: certificateAuthorityArn %q must be an AWS Private CA certificate authority ARN",
 			ErrInvalidARN, a.CertificateAuthorityARN)
 	}
 
 	if a.TemplateARN != "" {
-		if templateARN, err := arn.Parse(a.TemplateARN); err != nil || templateARN.Service != "acm-pca" {
+		if templateARN, err := arn.Parse(a.TemplateARN); err != nil || templateARN.Service != arnServiceACMPCA ||
+			!strings.HasPrefix(templateARN.Resource, "template/") {
 			return fmt.Errorf("%w: templateArn %q must be an AWS Private CA template ARN", ErrInvalidARN, a.TemplateARN)
 		}
 	}
 
 	if a.AssumeRoleARN != "" {
-		if roleARN, err := arn.Parse(a.AssumeRoleARN); err != nil || roleARN.Service != iamAuthType {
+		if roleARN, err := arn.Parse(a.AssumeRoleARN); err != nil || roleARN.Service != arnServiceIAM ||
+			!strings.HasPrefix(roleARN.Resource, "role/") {
 			return fmt.Errorf("%w: assumeRoleArn %q must be an IAM role ARN", ErrInvalidARN, a.AssumeRoleARN)
 		}
 	}
@@ -1041,9 +1050,6 @@ func (a *TLSAWSPrivateCAIssuerConfig) Validate() error {
 
 	return nil
 }
-
-// iamAuthType is the auth type for Vault IAM logins and the service name in IAM ARNs.
-const iamAuthType = "iam"
 
 const defaultVaultPKIMount = "pki"
 
@@ -1307,7 +1313,7 @@ func (g *VaultGCPConfig) Validate() error {
 	switch gcpType {
 	case "gce":
 		return nil
-	case iamAuthType:
+	case "iam":
 		if g.ServiceAccountEmail == "" {
 			return fmt.Errorf("%w: serviceAccountEmail is required for iam type", ErrRequired)
 		}
@@ -1353,7 +1359,7 @@ func (a *VaultAWSConfig) Validate() error {
 
 	awsType := strings.ToLower(a.Type)
 	switch awsType {
-	case iamAuthType:
+	case "iam":
 		return nil
 	case "ec2":
 		return a.validateEC2Type()

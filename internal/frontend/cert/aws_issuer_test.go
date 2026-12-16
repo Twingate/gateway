@@ -7,12 +7,18 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/acmpca"
 	"github.com/aws/aws-sdk-go-v2/service/acmpca/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -194,8 +200,11 @@ func TestAWSPrivateIssuer_sign_Error(t *testing.T) {
 			errContains: "not authorized to perform acm-pca:IssueCertificate",
 		},
 		{
-			name:        "fetching the certificate fails",
-			getErr:      errors.New("AccessDeniedException: not authorized to perform acm-pca:GetCertificate"),
+			name: "fetching the certificate fails",
+			getErr: &smithy.GenericAPIError{
+				Code:    "AccessDeniedException",
+				Message: "not authorized to perform acm-pca:GetCertificate",
+			},
 			errContains: "not authorized to perform acm-pca:GetCertificate",
 		},
 		{
@@ -344,4 +353,142 @@ func TestNewIssuer_AWSPrivateCA(t *testing.T) {
 	}, zap.NewNop())
 	require.NoError(t, err)
 	assert.IsType(t, &awsPrivateIssuer{}, got)
+}
+
+func TestAWSPrivateIssuer_sign_IssueCertificateHasOwnDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &mockACMPCAClient{}
+		issuer := newTestAWSPrivateIssuer(client)
+
+		client.On("IssueCertificate", mock.Anything, mock.Anything).
+			Run(func(args mock.Arguments) {
+				<-args.Get(0).(context.Context).Done()
+			}).
+			Return(nil, context.DeadlineExceeded)
+
+		// The caller's context has no deadline, as with a TLS handshake.
+		_, _, err := issuer.sign(
+			context.Background(),
+			newCertificateRequest(generateKey(t), "app.acme.int", "test.acme.int", defaultTTL),
+		)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.ErrorContains(t, err, "failed to issue certificate")
+	})
+}
+
+func TestRetryWhileIssuing(t *testing.T) {
+	denied := &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "no permission"}
+
+	tests := []struct {
+		name      string
+		err       error
+		wantRetry bool
+		wantErr   error
+	}{
+		{name: "issued", wantRetry: false},
+		{name: "still issuing", err: &types.RequestInProgressException{}, wantRetry: true},
+		{name: "permission denied keeps its detail", err: denied, wantErr: denied},
+		{name: "other error", err: errors.New("boom"), wantErr: errors.New("boom")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			retry, err := retryWhileIssuing(t.Context(), nil, nil, tt.err)
+
+			assert.Equal(t, tt.wantRetry, retry)
+
+			if tt.wantErr == nil {
+				assert.NoError(t, err)
+			} else {
+				assert.EqualError(t, err, tt.wantErr.Error())
+			}
+		})
+	}
+}
+
+// setStaticAWSCredentials keeps the AWS profiles and instance metadata of the machine running the
+// tests out of the default configuration.
+func setStaticAWSCredentials(t *testing.T) {
+	t.Helper()
+
+	emptyFile := filepath.Join(t.TempDir(), "empty")
+	require.NoError(t, os.WriteFile(emptyFile, nil, 0o600))
+
+	t.Setenv("AWS_CONFIG_FILE", emptyFile)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", emptyFile)
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+}
+
+const assumedRoleARN = "arn:aws:iam::210987654321:role/gateway-ca"
+
+// fakeSTS stands in for AWS STS and records the role the issuer assumed.
+type fakeSTS struct {
+	roleARN string
+}
+
+func newFakeSTS(t *testing.T) *fakeSTS {
+	t.Helper()
+
+	fake := &fakeSTS{}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, r.ParseForm())
+		assert.Equal(t, "AssumeRole", r.PostForm.Get("Action"))
+		fake.roleARN = r.PostForm.Get("RoleArn")
+
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = w.Write([]byte(`<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">` +
+			`<AssumeRoleResult><Credentials><AccessKeyId>ASIAASSUMED</AccessKeyId>` +
+			`<SecretAccessKey>assumed-secret</SecretAccessKey><SessionToken>assumed-token</SessionToken>` +
+			`<Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`))
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv("AWS_ENDPOINT_URL", server.URL)
+
+	return fake
+}
+
+func TestAWSPrivateIssuer_loadAWSConfig(t *testing.T) {
+	tests := []struct {
+		name           string
+		assumeRoleARN  string
+		wantAccessKey  string
+		wantAssumedARN string
+	}{
+		{name: "default credential chain", wantAccessKey: "AKIDEXAMPLE"},
+		{
+			name:           "assumed role",
+			assumeRoleARN:  assumedRoleARN,
+			wantAccessKey:  "ASIAASSUMED",
+			wantAssumedARN: assumedRoleARN,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setStaticAWSCredentials(t)
+
+			fakeSTS := newFakeSTS(t)
+
+			issuer := newAWSPrivateIssuer(&config.TLSAWSPrivateCAIssuerConfig{
+				CertificateAuthorityARN: testAWSCAARN,
+				AssumeRoleARN:           tt.assumeRoleARN,
+			})
+
+			awsConfig, err := issuer.loadAWSConfig(t.Context())
+			require.NoError(t, err)
+
+			// The region comes from the certificate authority's ARN.
+			assert.Equal(t, "eu-west-2", awsConfig.Region)
+
+			creds, err := awsConfig.Credentials.Retrieve(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantAccessKey, creds.AccessKeyID)
+			assert.Equal(t, tt.wantAssumedARN, fakeSTS.roleARN)
+		})
+	}
 }
