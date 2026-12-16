@@ -138,11 +138,11 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 		// recording can be tied back to the request and user that started it.
 		logger.Session = logger.Session.With(connFields...).With(zap.Dict(fieldHTTP, httpFields...))
 
-		logger.Audit.Info("http.request", requestFields(httpFields, r))
+		logger.Audit.Info("http.request", zap.Dict(fieldHTTP, requestFields(httpFields, r)...))
 
 		rw := &responseWriter{ResponseWriter: w}
 		rw.onHijack = func() {
-			logger.Audit.Info("http.response", responseFields(httpFields, start, rw))
+			logger.Audit.Info("http.response", zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...))
 		}
 
 		defer func() {
@@ -164,14 +164,14 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 			case failed:
 				logger.Audit.Error(
 					"http.response",
-					responseFields(httpFields, start, rw),
+					zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...),
 					zap.String(fieldError, "internal_error"),
 				)
 			case aborted:
 				// The response ended early: the upstream failed, or the client closed the connection.
 				logger.Audit.Error(
 					"http.response",
-					responseFields(httpFields, start, rw),
+					zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...),
 					zap.String(fieldError, "aborted"),
 				)
 			default:
@@ -180,7 +180,7 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 					rw.statusCode, rw.headers = http.StatusOK, rw.Header()
 				}
 
-				logger.Audit.Info("http.response", responseFields(httpFields, start, rw))
+				logger.Audit.Info("http.response", zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...))
 			}
 
 			if recovered != nil {
@@ -195,13 +195,13 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 	})
 }
 
-func requestFields(httpFields []zap.Field, r *http.Request) zap.Field {
-	return zap.Dict(fieldHTTP, slices.Concat(httpFields, []zap.Field{
+func requestFields(httpFields []zap.Field, r *http.Request) []zap.Field {
+	return slices.Concat(httpFields, []zap.Field{
 		zap.Any(fieldHeaders, redactCredentialHeaders(r.Header)),
-	})...)
+	})
 }
 
-func responseFields(httpFields []zap.Field, start time.Time, rw *responseWriter) zap.Field {
+func responseFields(httpFields []zap.Field, start time.Time, rw *responseWriter) []zap.Field {
 	fields := slices.Concat(httpFields, []zap.Field{zap.Int64(fieldDurationMS, time.Since(start).Milliseconds())})
 
 	// No status code means the handler stopped before a response was sent.
@@ -212,7 +212,7 @@ func responseFields(httpFields []zap.Field, start time.Time, rw *responseWriter)
 		)
 	}
 
-	return zap.Dict(fieldHTTP, fields...)
+	return fields
 }
 
 const redactedHeaderValue = "REDACTED"

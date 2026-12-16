@@ -39,8 +39,8 @@ func newAuditor(logger *zap.Logger, sessionFields []zap.Field) *auditor {
 	return &auditor{logger: logger, sessionFields: sessionFields}
 }
 
-func (a *auditor) postgresqlFields(extra ...zap.Field) zap.Field {
-	return zap.Dict(fieldPostgreSQL, slices.Concat(a.sessionFields, extra)...)
+func (a *auditor) postgresqlFields(extra ...zap.Field) []zap.Field {
+	return slices.Concat(a.sessionFields, extra)
 }
 
 func (a *auditor) onDownstreamMessage(msg pgproto3.FrontendMessage) {
@@ -48,33 +48,34 @@ func (a *auditor) onDownstreamMessage(msg pgproto3.FrontendMessage) {
 	case *pgproto3.Query:
 		sql, truncated := stringField(fieldSQL, msg.String)
 
-		a.logger.Info("pg.query", a.postgresqlFields(sql, truncatedField(truncated)))
+		a.logger.Info("pg.query", zap.Dict(fieldPostgreSQL, a.postgresqlFields(sql, truncatedField(truncated))...))
 	case *pgproto3.Parse:
 		statement, statementTruncated := stringField(fieldStatementName, msg.Name)
 		sql, sqlTruncated := stringField(fieldSQL, msg.Query)
 
-		a.logger.Info("pg.parse", a.postgresqlFields(statement, sql, truncatedField(statementTruncated, sqlTruncated)))
+		a.logger.Info("pg.parse", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
+			statement, sql, truncatedField(statementTruncated, sqlTruncated),
+		)...))
 	case *pgproto3.Bind:
 		statement, statementTruncated := stringField(fieldStatementName, msg.PreparedStatement)
 		portal, portalTruncated := stringField(fieldPortalName, msg.DestinationPortal)
 		parameters, parametersTruncated := valueField("parameters", msg.ParameterFormatCodes, msg.Parameters)
 
-		a.logger.Info("pg.bind", a.postgresqlFields(statement, portal, parameters,
-			truncatedField(statementTruncated, portalTruncated, parametersTruncated)))
+		a.logger.Info("pg.bind", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
+			statement, portal, parameters, truncatedField(statementTruncated, portalTruncated, parametersTruncated),
+		)...))
 	case *pgproto3.Execute:
 		portal, truncated := stringField(fieldPortalName, msg.Portal)
 
-		a.logger.Info(
-			"pg.execute",
-			a.postgresqlFields(portal, zap.Uint32("max_rows", msg.MaxRows), truncatedField(truncated)),
-		)
+		a.logger.Info("pg.execute", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
+			portal, zap.Uint32("max_rows", msg.MaxRows), truncatedField(truncated),
+		)...))
 	case *pgproto3.FunctionCall:
 		arguments, truncated := valueField("arguments", msg.ArgFormatCodes, msg.Arguments)
 
-		a.logger.Info(
-			"pg.function_call",
-			a.postgresqlFields(zap.Uint32("function", msg.Function), arguments, truncatedField(truncated)),
-		)
+		a.logger.Info("pg.function_call", zap.Dict(fieldPostgreSQL, a.postgresqlFields(
+			zap.Uint32("function", msg.Function), arguments, truncatedField(truncated),
+		)...))
 	default:
 		// Describe, Close, Sync, Flush, Terminate and the COPY messages are not audited.
 	}
@@ -84,21 +85,21 @@ func (a *auditor) onUpstreamMessage(msg pgproto3.BackendMessage) {
 	switch msg := msg.(type) {
 	case *pgproto3.CommandComplete:
 		command, rowCount, hasRowCount := parseCommandTag(msg.CommandTag)
-		fields := []zap.Field{zap.String("command", command)}
+		extraPostgreSQLFields := []zap.Field{zap.String("command", command)}
 
 		if hasRowCount {
-			fields = append(fields, zap.Int64("row_count", rowCount))
+			extraPostgreSQLFields = append(extraPostgreSQLFields, zap.Int64("row_count", rowCount))
 		}
 
-		a.logger.Info("pg.result", a.postgresqlFields(fields...))
+		a.logger.Info("pg.result", zap.Dict(fieldPostgreSQL, a.postgresqlFields(extraPostgreSQLFields...)...))
 	case *pgproto3.EmptyQueryResponse, *pgproto3.FunctionCallResponse:
-		a.logger.Info("pg.result", a.postgresqlFields())
+		a.logger.Info("pg.result", zap.Dict(fieldPostgreSQL, a.postgresqlFields()...))
 	case *pgproto3.ErrorResponse:
-		a.logger.Info("pg.result", a.postgresqlFields(zap.String("error_code", msg.Code)))
+		a.logger.Info("pg.result", zap.Dict(fieldPostgreSQL, a.postgresqlFields(zap.String("error_code", msg.Code))...))
 	case *pgproto3.PortalSuspended:
-		a.logger.Info("pg.result", a.postgresqlFields(zap.Bool("portal_suspended", true)))
+		a.logger.Info("pg.result", zap.Dict(fieldPostgreSQL, a.postgresqlFields(zap.Bool("portal_suspended", true))...))
 	case *pgproto3.ReadyForQuery:
-		a.logger.Info("pg.ready", a.postgresqlFields())
+		a.logger.Info("pg.ready", zap.Dict(fieldPostgreSQL, a.postgresqlFields()...))
 	default:
 		// DataRow and COPY data are never logged due to privacy and volume reasons. The rest
 		// (ParseComplete, BindComplete, CloseComplete, ParameterDescription, RowDescription, NoData,
