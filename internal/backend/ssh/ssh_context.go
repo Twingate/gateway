@@ -54,17 +54,9 @@ func (s *sshContext) sshFields(extra ...zap.Field) []zap.Field {
 	return slices.Concat([]zap.Field{
 		zap.String(fieldSessionID, s.sessionID),
 		zap.String(fieldClientVersion, s.clientVersion),
-		nonEmptyString(fieldServerVersion, s.serverVersion),
+		zap.String(fieldServerVersion, s.serverVersion),
 		zap.String(fieldUsername, s.username),
 	}, extra)
-}
-
-func nonEmptyString(key, value string) zap.Field {
-	if value == "" {
-		return zap.Skip()
-	}
-
-	return zap.String(key, value)
 }
 
 // sshChannelContext carries channel-level SSH metadata for audit logging.
