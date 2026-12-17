@@ -119,7 +119,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 			reason = "replication_not_supported"
 		}
 
-		logger.Audit.Log("pg", "connect", zap.String("error", reason))
+		logger.Audit.LogEvent("pg.connect", zap.String("error", reason))
 		p.recordSessionError(ctx, metrics.DBOutcomeClientError)
 		downstream.reject(err)
 
@@ -141,9 +141,8 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 				reason = "unreachable_upstream"
 			}
 
-			logger.Audit.Log(
-				"pg",
-				"cancel",
+			logger.Audit.LogEvent(
+				"pg.cancel",
 				zap.Dict(fieldPostgreSQL, zap.Uint32("process_id", cancel.ProcessID)),
 				zap.String("error", reason),
 			)
@@ -153,7 +152,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 				p.config.metrics.RecordCancel(metrics.DBOutcomeFailure)
 			}
 		} else {
-			logger.Audit.Log("pg", "cancel", zap.Dict(fieldPostgreSQL, zap.Uint32("process_id", cancel.ProcessID)))
+			logger.Audit.LogEvent("pg.cancel", zap.Dict(fieldPostgreSQL, zap.Uint32("process_id", cancel.ProcessID)))
 			p.config.metrics.RecordCancel(metrics.DBOutcomeSuccess)
 		}
 
@@ -164,7 +163,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	if err := downstream.negotiateProtocolVersion(startup); err != nil {
 		logger.System.Error("Failed to negotiate the protocol version", zap.Error(err))
-		logger.Audit.Log("pg", "connect", zap.String("error", "startup_failed"))
+		logger.Audit.LogEvent("pg.connect", zap.String("error", "startup_failed"))
 		p.recordSessionError(ctx, metrics.DBOutcomeClientError)
 		downstream.reject(err)
 
@@ -174,7 +173,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	provider, err := newCredentialProvider(conn.GetUpstreamAddress(), auth, p.config.passwords)
 	if err != nil {
 		logger.System.Error("Failed to get the database credential", zap.Error(err))
-		logger.Audit.Log("pg", "connect", zap.String("error", "credential_failed"))
+		logger.Audit.LogEvent("pg.connect", zap.String("error", "credential_failed"))
 		p.recordSessionError(ctx, metrics.DBOutcomeCredentialError)
 		downstream.reject(errFailedToGetCredential)
 
@@ -186,7 +185,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	cred, err := provider.get(ctx)
 	if err != nil {
 		logger.System.Error("Failed to get the database credential", zap.Error(err))
-		logger.Audit.Log("pg", "connect", zap.String("error", "credential_failed"))
+		logger.Audit.LogEvent("pg.connect", zap.String("error", "credential_failed"))
 		p.recordSessionError(ctx, metrics.DBOutcomeCredentialError)
 		p.recordCredentialRetrievalError(ctx, string(auth.Type), time.Since(credentialStart))
 		downstream.reject(errFailedToGetCredential)
@@ -212,7 +211,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 			reason = "unreachable_upstream"
 		}
 
-		logger.Audit.Log("pg", "connect", zap.String("error", reason))
+		logger.Audit.LogEvent("pg.connect", zap.String("error", reason))
 		downstream.reject(err)
 
 		return err
@@ -224,7 +223,7 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 
 	if err := downstream.completeLogin(dbConn); err != nil {
 		logger.System.Error("Failed to accept the PostgreSQL client", zap.Error(err))
-		logger.Audit.Log("pg", "connect", zap.String("error", "startup_failed"))
+		logger.Audit.LogEvent("pg.connect", zap.String("error", "startup_failed"))
 		p.recordSessionError(ctx, metrics.DBOutcomeClientError)
 		downstream.reject(err)
 
@@ -243,15 +242,15 @@ func (p *Proxy) serveConn(ctx context.Context, conn frontend.Conn) error {
 	}
 	postgresqlField := zap.Dict(fieldPostgreSQL, sessionFields...)
 
-	logger.Audit.Log("pg", "connect", postgresqlField)
+	logger.Audit.LogEvent("pg.connect", postgresqlField)
 
 	relay := newRelay(logger.System, downstream, dbConn, newAuditor(logger.Audit, sessionFields))
 
 	err = relay.serve(ctx)
 	if err != nil {
-		logger.Audit.Log("pg", "disconnect", postgresqlField, zap.String("error", "relay_failed"))
+		logger.Audit.LogEvent("pg.disconnect", postgresqlField, zap.String("error", "relay_failed"))
 	} else {
-		logger.Audit.Log("pg", "disconnect", postgresqlField)
+		logger.Audit.LogEvent("pg.disconnect", postgresqlField)
 	}
 
 	return err

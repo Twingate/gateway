@@ -103,8 +103,8 @@ func TestNew_EncodedLines(t *testing.T) {
 	})
 
 	logger.System.Info("started")
-	logger.Audit.Log("ssh", "connect")
-	logger.Session.Log(zap.Int("asciicast_sequence_num", 1))
+	logger.Audit.LogEvent("ssh.connect")
+	logger.Session.LogSegment(zap.Int("asciicast_sequence_num", 1))
 	require.NoError(t, writer.Close())
 
 	content, err := io.ReadAll(reader)

@@ -166,9 +166,8 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	// Reject duplicates without forwarding: signaling a second session start would send on
 	// the already-closed started channel.
 	if isSessionStartReq && h.sessionStarted {
-		h.logger.Audit.Log(
-			"ssh",
-			"channel_request",
+		h.logger.Audit.LogEvent(
+			"ssh.channel_request",
 			zap.Dict(fieldSSH, h.sshRequestCtx.sshFields(
 				zap.Dict(fieldChannel, h.sshRequestCtx.channelFields()...),
 				zap.Dict(fieldRequest, requestFields(req.Type, h.sshRequestCtx.source, extraRequestFields...)...),
@@ -182,9 +181,8 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	accepted, err := h.targetChannel.SendRequest(req.Type, req.WantReply, req.Payload)
 	if err != nil {
 		h.logger.System.Error("Failed to forward channel request", zap.Error(err))
-		h.logger.Audit.Log(
-			"ssh",
-			"channel_request",
+		h.logger.Audit.LogEvent(
+			"ssh.channel_request",
 			zap.Dict(fieldSSH, h.sshRequestCtx.sshFields(
 				zap.Dict(fieldChannel, h.sshRequestCtx.channelFields()...),
 				zap.Dict(fieldRequest, requestFields(req.Type, h.sshRequestCtx.source, extraRequestFields...)...),
@@ -201,7 +199,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	}
 
 	if !auditIgnoredChannelRequests[req.Type] {
-		h.logger.Audit.Log("ssh", "channel_request", zap.Dict(fieldSSH, h.sshRequestCtx.sshFields(
+		h.logger.Audit.LogEvent("ssh.channel_request", zap.Dict(fieldSSH, h.sshRequestCtx.sshFields(
 			zap.Dict(fieldChannel, h.sshRequestCtx.channelFields()...),
 			zap.Dict(fieldRequest, requestFields(req.Type, h.sshRequestCtx.source, extraRequestFields...)...),
 		)...))

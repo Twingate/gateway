@@ -175,7 +175,7 @@ func TestAuditMiddleware(t *testing.T) {
 			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				reverseProxy.ServeHTTP(w, r)
 
-				LoggerFromContext(r.Context()).Session.Log(zap.Int("asciicast_sequence_num", 1))
+				LoggerFromContext(r.Context()).Session.LogSegment(zap.Int("asciicast_sequence_num", 1))
 			}),
 			want: []map[string]any{
 				requestLine(nil),

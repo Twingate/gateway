@@ -60,7 +60,6 @@ type Recorder interface {
 }
 
 type config struct {
-	// Logger to use for logging
 	logger logging.SessionLogger
 
 	// Max size limit at which the session recording is flushed.
@@ -251,7 +250,7 @@ func (r *asciicastRecorder) flush(isFinal bool) {
 	}
 
 	r.flushCount++
-	r.config.logger.Log(
+	r.config.logger.LogSegment(
 		zap.String("asciicast", strings.Join(append([]string{r.header}, r.recordedLines...), "\n")),
 		zap.Int("asciicast_sequence_num", r.flushCount),
 		zap.Bool("asciicast_final", isFinal),

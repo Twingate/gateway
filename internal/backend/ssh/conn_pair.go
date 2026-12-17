@@ -243,7 +243,7 @@ func (c *ConnPair) forwardChannels(
 		)...)
 
 		if disallowedTypes[channelType] {
-			c.logger.Audit.Log("ssh", "channel", rejectedField, zap.String(fieldError, "disallowed_type"))
+			c.logger.Audit.LogEvent("ssh.channel", rejectedField, zap.String(fieldError, "disallowed_type"))
 
 			if err := newChannel.Reject(ssh.Prohibited, "channel type not allowed"); err != nil {
 				c.logger.System.Error("Failed to reject channel", zap.Error(err))
@@ -255,7 +255,7 @@ func (c *ConnPair) forwardChannels(
 		targetChannel, targetRequests, err := targetConn.OpenChannel(channelType, newChannel.ExtraData())
 		if err != nil {
 			c.logger.System.Error("Failed to open target channel", zap.Error(err))
-			c.logger.Audit.Log("ssh", "channel", rejectedField, zap.String(fieldError, "open_failed"))
+			c.logger.Audit.LogEvent("ssh.channel", rejectedField, zap.String(fieldError, "open_failed"))
 
 			if err := newChannel.Reject(ssh.ConnectionFailed, "failed to open target channel"); err != nil {
 				c.logger.System.Error("Failed to reject source channel", zap.Error(err))
@@ -267,7 +267,7 @@ func (c *ConnPair) forwardChannels(
 		sourceChannel, sourceRequests, err := newChannel.Accept()
 		if err != nil {
 			c.logger.System.Error("Failed to accept source channel", zap.Error(err))
-			c.logger.Audit.Log("ssh", "channel", rejectedField, zap.String(fieldError, "open_failed"))
+			c.logger.Audit.LogEvent("ssh.channel", rejectedField, zap.String(fieldError, "open_failed"))
 
 			if err := targetChannel.Close(); err != nil {
 				c.logger.System.Error("Failed to close target channel", zap.Error(err))
@@ -280,9 +280,8 @@ func (c *ConnPair) forwardChannels(
 
 		c.channelCount.Add(1)
 
-		c.logger.Audit.Log(
-			"ssh",
-			"channel",
+		c.logger.Audit.LogEvent(
+			"ssh.channel",
 			zap.Dict(fieldSSH, sshChannelCtx.sshFields(
 				zap.Dict(fieldChannel, sshChannelCtx.channelFields(zap.String(fieldStatus, "opened"))...),
 			)...),
@@ -304,13 +303,13 @@ func (c *ConnPair) forwardChannels(
 
 			err := channelPair.serve()
 			if err == nil {
-				c.logger.Audit.Log("ssh", "channel", closedField)
+				c.logger.Audit.LogEvent("ssh.channel", closedField)
 
 				return
 			}
 
 			c.logger.System.Error("Failed to relay channel", zap.Error(err))
-			c.logger.Audit.Log("ssh", "channel", closedField, zap.String(fieldError, "internal_error"))
+			c.logger.Audit.LogEvent("ssh.channel", closedField, zap.String(fieldError, "internal_error"))
 		})
 	}
 }
@@ -352,9 +351,8 @@ func (c *ConnPair) forwardGlobalRequest(
 	}
 
 	if disallowedTypes[req.Type] {
-		c.logger.Audit.Log(
-			"ssh",
-			"global_request",
+		c.logger.Audit.LogEvent(
+			"ssh.global_request",
 			zap.Dict(fieldSSH, c.sshCtx.sshFields(
 				zap.Dict(fieldGlobalRequest, requestFields(req.Type, source, extraRequestFields...)...),
 			)...),
@@ -367,9 +365,8 @@ func (c *ConnPair) forwardGlobalRequest(
 	accepted, replyPayload, err := dst.SendRequest(req.Type, req.WantReply, req.Payload)
 	if err != nil {
 		c.logger.System.Error("Failed to forward global request", zap.Error(err))
-		c.logger.Audit.Log(
-			"ssh",
-			"global_request",
+		c.logger.Audit.LogEvent(
+			"ssh.global_request",
 			zap.Dict(fieldSSH, c.sshCtx.sshFields(
 				zap.Dict(fieldGlobalRequest, requestFields(req.Type, source, extraRequestFields...)...),
 			)...),
@@ -393,9 +390,8 @@ func (c *ConnPair) forwardGlobalRequest(
 		extraRequestFields = append(extraRequestFields, replyFields...)
 	}
 
-	c.logger.Audit.Log(
-		"ssh",
-		"global_request",
+	c.logger.Audit.LogEvent(
+		"ssh.global_request",
 		zap.Dict(fieldSSH, c.sshCtx.sshFields(
 			zap.Dict(fieldGlobalRequest, requestFields(req.Type, source, extraRequestFields...)...),
 		)...),

@@ -137,11 +137,11 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 		// back to the request that started it.
 		logger.Session = logger.Session.With(zap.Dict(fieldHTTP, httpFields...))
 
-		logger.Audit.Log("http", "request", zap.Dict(fieldHTTP, requestFields(httpFields, r)...))
+		logger.Audit.LogEvent("http.request", zap.Dict(fieldHTTP, requestFields(httpFields, r)...))
 
 		rw := &responseWriter{ResponseWriter: w}
 		rw.onHijack = func() {
-			logger.Audit.Log("http", "response", zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...))
+			logger.Audit.LogEvent("http.response", zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...))
 		}
 
 		defer func() {
@@ -153,26 +153,23 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 			switch {
 			case rw.hijacked && failed:
 				// The status 101 line was written at the hijack, so the failure needs its own event.
-				logger.Audit.Log(
-					"http",
-					"disconnect",
+				logger.Audit.LogEvent(
+					"http.disconnect",
 					zap.Dict(fieldHTTP, httpFields...),
 					zap.String(fieldError, "internal_error"),
 				)
 			case rw.hijacked:
 				// The status 101 line is written at the hijack.
 			case failed:
-				logger.Audit.Log(
-					"http",
-					"response",
+				logger.Audit.LogEvent(
+					"http.response",
 					zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...),
 					zap.String(fieldError, "internal_error"),
 				)
 			case aborted:
 				// The response ended early: the upstream failed, or the client closed the connection.
-				logger.Audit.Log(
-					"http",
-					"response",
+				logger.Audit.LogEvent(
+					"http.response",
 					zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...),
 					zap.String(fieldError, "aborted"),
 				)
@@ -182,7 +179,7 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 					rw.statusCode, rw.headers = http.StatusOK, rw.Header()
 				}
 
-				logger.Audit.Log("http", "response", zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...))
+				logger.Audit.LogEvent("http.response", zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...))
 			}
 
 			if recovered != nil {
