@@ -13,6 +13,7 @@ import (
 	"github.com/DeRuina/timberjack"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"gateway/internal/config"
 	"gateway/internal/token"
@@ -127,6 +128,18 @@ func NewNop() Logger {
 		Audit:   NewAuditLogger(zap.NewNop()),
 		Session: NewSessionLogger(zap.NewNop()),
 	}
+}
+
+// NewObserved returns a logger for tests whose categories all record into one observer.
+func NewObserved() (Logger, *observer.ObservedLogs) {
+	core, logs := observer.New(zap.DebugLevel)
+	logger := zap.New(core)
+
+	return Logger{
+		System:  logger.Named(SystemLoggerName),
+		Audit:   AuditLogger{logger: logger.Named(AuditLoggerName)},
+		Session: SessionLogger{logger: logger.Named(SessionLoggerName)},
+	}, logs
 }
 
 // WithConn adds the connection fields to every logger.

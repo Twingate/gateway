@@ -325,9 +325,7 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.InfoLevel)
-			logger := logging.NewNop()
-			logger.Audit = logging.NewAuditLogger(zap.New(core))
+			logger, logs := logging.NewObserved()
 			sshProxy := newTestProxy(t)
 			upstreamAddr := tt.setup(t, sshProxy)
 

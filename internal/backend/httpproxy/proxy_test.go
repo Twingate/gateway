@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 
 	"gateway/internal/frontend"
 	"gateway/internal/logging"
@@ -175,9 +174,8 @@ func TestProxy_AuditRedirectedRequest(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	core, logs := observer.New(zap.DebugLevel)
-	logger := logging.NewNop()
-	logger.Audit = logging.NewAuditLogger(zap.New(core))
+	logger, logs := logging.NewObserved()
+	logger.System = zap.NewNop()
 
 	proxy := NewProxy(Config{
 		Metrics:      metrics.RegisterHTTPMetrics(prometheus.NewRegistry()),

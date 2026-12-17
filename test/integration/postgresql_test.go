@@ -24,6 +24,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	gatewayconfig "gateway/internal/config"
+	"gateway/internal/logging"
 	"gateway/internal/proxy"
 	"gateway/internal/token"
 	"gateway/test/fake"
@@ -61,7 +62,7 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 		UpstreamTrustedCABundles: []gatewayconfig.UpstreamTrustedCABundle{{File: testutil.PostgreSQLCertificateFile}},
 	}
 
-	logger, logs := testutil.NewObservedLogger()
+	logger, logs := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")
@@ -365,7 +366,7 @@ func TestPostgreSQL_AWSIAM(t *testing.T) {
 		PostgreSQL: &gatewayconfig.PostgreSQLConfig{},
 	}
 
-	logger, _ := testutil.NewObservedLogger()
+	logger, _ := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")

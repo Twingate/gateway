@@ -190,9 +190,8 @@ func serveSession(
 ) *testSession {
 	t.Helper()
 
-	core, auditLogs := zapobserver.New(zap.InfoLevel)
-	logger := logging.NewNop()
-	logger.Audit = logging.NewAuditLogger(zap.New(core))
+	logger, auditLogs := logging.NewObserved()
+	logger.System = zap.NewNop()
 	clientConn, serverConn := testutil.TCPPipe(t)
 	proxyConn := newProxyConn(serverConn, address, tlsMode, auth, logger)
 	done := make(chan error, 1)

@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/crypto/ssh"
 
 	"gateway/internal/logging"
@@ -123,9 +122,7 @@ func TestChannelPair_ForwardsRequests(t *testing.T) {
 func TestChannelPair_RequestLogsCarryChannelFieldsBothDirections(t *testing.T) {
 	// The forwarding details parsed at channel open must appear on request logs for both
 	// directions; a request from the target keeps the channel's own source and names its sender.
-	core, logs := observer.New(zap.DebugLevel)
-	logger := logging.NewNop()
-	logger.Audit = logging.NewAuditLogger(zap.New(core))
+	logger, logs := logging.NewObserved()
 	channels := newProxyChannels(t, channelTypeDirectTCPIP)
 	channels.logger = logger
 	channels.channelFields = []zap.Field{zap.String("test-extra", "test-value")}
@@ -164,9 +161,7 @@ func TestChannelPair_SessionRequestLogsAcceptedOnlyWithReply(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.NewNop()
-			logger.Audit = logging.NewAuditLogger(zap.New(core))
+			logger, logs := logging.NewObserved()
 			channels := newProxyChannels(t, channelTypeSession)
 			channels.logger = logger
 			done := channels.serve(t)
@@ -215,9 +210,7 @@ func TestChannelPair_AuditIgnoredChannelRequests(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.NewNop()
-			logger.Audit = logging.NewAuditLogger(zap.New(core))
+			logger, logs := logging.NewObserved()
 			channels := newProxyChannels(t, channelTypeSession)
 			channels.logger = logger
 			done := channels.serve(t)
@@ -265,9 +258,7 @@ func TestChannelPair_RequestLogFieldsByType(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.NewNop()
-			logger.Audit = logging.NewAuditLogger(zap.New(core))
+			logger, logs := logging.NewObserved()
 			channels := newProxyChannels(t, channelTypeSession)
 			channels.logger = logger
 			done := channels.serve(t)
@@ -626,9 +617,7 @@ func TestChannelPair_SessionStartTimeout(t *testing.T) {
 }
 
 func TestChannelPair_SessionShellRecording(t *testing.T) {
-	core, logs := observer.New(zap.DebugLevel)
-	logger := logging.NewNop()
-	logger.Session = logging.NewSessionLogger(zap.New(core))
+	logger, logs := logging.NewObserved()
 	channels := newProxyChannels(t, "session")
 	channels.logger = logger
 	done := channels.serve(t)
@@ -670,7 +659,7 @@ func TestChannelPair_SessionShellRecording(t *testing.T) {
 	// The recording goes to the session category, carrying the connection's ssh fields and only
 	// the channel's ID.
 	require.NotZero(t, state.logger)
-	state.logger.Log()
+	state.logger.LogSegment()
 
 	sshField := observedSSHField(t, logs, "")
 	assert.Equal(t, testSSHContext.sessionID, sshField["session_id"])

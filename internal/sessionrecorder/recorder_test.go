@@ -12,8 +12,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 
 	gatewayconfig "gateway/internal/config"
 	"gateway/internal/logging"
@@ -133,8 +131,8 @@ func TestRecorder_Stop(t *testing.T) {
 	testRegistry := prometheus.NewRegistry()
 	RegisterMetrics(testRegistry)
 
-	core, logs := observer.New(zap.DebugLevel)
-	r := New(logging.NewSessionLogger(zap.New(core)), gatewayconfig.SessionRecordingSegmentConfig{}).(*asciicastRecorder)
+	logger, logs := logging.NewObserved()
+	r := New(logger.Session, gatewayconfig.SessionRecordingSegmentConfig{}).(*asciicastRecorder)
 
 	// Write an event
 	require.NoError(t, r.WriteOutputEvent([]byte("test")))
@@ -172,9 +170,9 @@ func TestRecorder_PeriodicFlush(t *testing.T) {
 	RegisterMetrics(testRegistry)
 
 	synctest.Test(t, func(t *testing.T) {
-		core, logs := observer.New(zap.DebugLevel)
+		logger, logs := logging.NewObserved()
 
-		r := New(logging.NewSessionLogger(zap.New(core)), gatewayconfig.SessionRecordingSegmentConfig{MaxDuration: time.Minute}).(*asciicastRecorder)
+		r := New(logger.Session, gatewayconfig.SessionRecordingSegmentConfig{MaxDuration: time.Minute}).(*asciicastRecorder)
 		defer r.Stop()
 
 		r.header = "header"
@@ -275,9 +273,9 @@ func TestRecorder_WriteJSON_NoFlushWhenSegmentMaxSizeIsZero(t *testing.T) {
 	RegisterMetrics(testRegistry)
 
 	synctest.Test(t, func(t *testing.T) {
-		core, logs := observer.New(zap.DebugLevel)
+		logger, logs := logging.NewObserved()
 
-		r := New(logging.NewSessionLogger(zap.New(core)), gatewayconfig.SessionRecordingSegmentConfig{}).(*asciicastRecorder)
+		r := New(logger.Session, gatewayconfig.SessionRecordingSegmentConfig{}).(*asciicastRecorder)
 		defer r.Stop()
 
 		r.config.segmentMaxSize = 0
@@ -296,8 +294,8 @@ func TestRecorder_WriteJSON_FlushLogsWhenExceedingSegmentMaxSize(t *testing.T) {
 	RegisterMetrics(testRegistry)
 
 	synctest.Test(t, func(t *testing.T) {
-		core, logs := observer.New(zap.DebugLevel)
-		r := New(logging.NewSessionLogger(zap.New(core)), gatewayconfig.SessionRecordingSegmentConfig{}).(*asciicastRecorder)
+		logger, logs := logging.NewObserved()
+		r := New(logger.Session, gatewayconfig.SessionRecordingSegmentConfig{}).(*asciicastRecorder)
 
 		r.config.segmentMaxSize = 15
 		r.header = "header"

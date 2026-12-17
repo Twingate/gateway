@@ -25,6 +25,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	gatewayconfig "gateway/internal/config"
+	"gateway/internal/logging"
 	"gateway/internal/proxy"
 	"gateway/internal/token"
 	"gateway/test/data"
@@ -66,7 +67,7 @@ func TestWebApp(t *testing.T) {
 		},
 	}
 
-	logger, logs := testutil.NewObservedLogger()
+	logger, logs := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")
@@ -189,7 +190,7 @@ func TestWebApp_HTTP2(t *testing.T) { //nolint:tparallel // subtests share a tra
 		WebApp: &gatewayconfig.WebAppConfig{},
 	}
 
-	logger, _ := testutil.NewObservedLogger()
+	logger, _ := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")

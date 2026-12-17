@@ -37,8 +37,10 @@ var sessionFields = []zap.Field{
 	zap.Uint32("process_id", 42),
 }
 
-func newTestAuditor(core zapcore.Core) *auditor {
-	return newAuditor(logging.NewAuditLogger(zap.New(core)), sessionFields)
+func newTestAuditor() (*auditor, *zapobserver.ObservedLogs) {
+	logger, logs := logging.NewObserved()
+
+	return newAuditor(logger.Audit, sessionFields), logs
 }
 
 func postgresqlFields(extra map[string]any) map[string]any {
@@ -213,8 +215,7 @@ func TestAuditor_ClientMessages(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := zapobserver.New(zap.InfoLevel)
-			a := newTestAuditor(core)
+			a, logs := newTestAuditor()
 
 			for _, msg := range tt.msgs {
 				a.onDownstreamMessage(msg)
@@ -294,8 +295,7 @@ func TestAuditor_ServerMessages(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := zapobserver.New(zap.InfoLevel)
-			a := newTestAuditor(core)
+			a, logs := newTestAuditor()
 
 			for _, msg := range tt.msgs {
 				a.onUpstreamMessage(msg)
