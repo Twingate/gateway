@@ -171,9 +171,6 @@ func TestKubernetes(t *testing.T) {
 
 	assert.Contains(t, string(output), "test-pod\n")
 
-	// Wait for the logs to be flushed
-	time.Sleep(100 * time.Millisecond)
-
 	testutil.AssertLogsForExecOrAttach(
 		t,
 		logs,
