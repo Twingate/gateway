@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	gatewayconfig "gateway/internal/config"
+	"gateway/internal/logging"
 	"gateway/internal/metrics"
 	yamlutil "gateway/internal/util/yaml"
 )
@@ -59,8 +60,7 @@ type Recorder interface {
 }
 
 type config struct {
-	// Logger to use for logging
-	logger *zap.Logger
+	logger logging.SessionLogger
 
 	// Max size limit at which the session recording is flushed.
 	// If 0, there is no size limit.
@@ -92,7 +92,7 @@ type asciicastRecorder struct {
 	mu sync.Mutex
 }
 
-func New(logger *zap.Logger, segment gatewayconfig.SessionRecordingSegmentConfig) Recorder {
+func New(logger logging.SessionLogger, segment gatewayconfig.SessionRecordingSegmentConfig) Recorder {
 	r := &asciicastRecorder{
 		start:         time.Now(),
 		recordedLines: []string{},
@@ -250,7 +250,7 @@ func (r *asciicastRecorder) flush(isFinal bool) {
 	}
 
 	r.flushCount++
-	r.config.logger.Info("",
+	r.config.logger.LogSegment(
 		zap.String("asciicast", strings.Join(append([]string{r.header}, r.recordedLines...), "\n")),
 		zap.Int("asciicast_sequence_num", r.flushCount),
 		zap.Bool("asciicast_final", isFinal),

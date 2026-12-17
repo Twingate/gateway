@@ -24,6 +24,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	gatewayconfig "gateway/internal/config"
+	"gateway/internal/logging"
 	"gateway/internal/proxy"
 	"gateway/internal/token"
 	"gateway/test/fake"
@@ -61,7 +62,7 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 		UpstreamTrustedCABundles: []gatewayconfig.UpstreamTrustedCABundle{{File: testutil.PostgreSQLCertificateFile}},
 	}
 
-	logger, logs := testutil.NewObservedLogger()
+	logger, logs := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")
@@ -125,14 +126,14 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 				"database":   testutil.PostgreSQLDatabase,
 				"process_id": conn.PgConn().PID(),
 			}
-			postgresqlFields := zap.Dict("postgresql",
+			postgresqlField := zap.Dict("postgresql",
 				zap.String("user", testutil.PostgreSQLUsername),
 				zap.String("database", testutil.PostgreSQLDatabase),
 				zap.Uint32("process_id", conn.PgConn().PID()),
 			)
 
 			require.Eventually(t, func() bool {
-				return logs.FilterMessage("pg.connect").FilterField(postgresqlFields).Len() == 1
+				return logs.FilterMessage("pg.connect").FilterField(postgresqlField).Len() == 1
 			}, 5*time.Second, 10*time.Millisecond)
 
 			t.Run("single statement query", func(t *testing.T) {
@@ -292,7 +293,7 @@ func TestPostgreSQL(t *testing.T) { //nolint:tparallel // subtests share one con
 			require.NoError(t, conn.Close(t.Context()))
 
 			require.Eventually(t, func() bool {
-				return logs.FilterMessage("pg.disconnect").FilterField(postgresqlFields).Len() == 1
+				return logs.FilterMessage("pg.disconnect").FilterField(postgresqlField).Len() == 1
 			}, 5*time.Second, 10*time.Millisecond)
 		})
 	}
@@ -365,7 +366,7 @@ func TestPostgreSQL_AWSIAM(t *testing.T) {
 		PostgreSQL: &gatewayconfig.PostgreSQLConfig{},
 	}
 
-	logger, _ := testutil.NewObservedLogger()
+	logger, _ := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")

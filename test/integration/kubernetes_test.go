@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	gatewayconfig "gateway/internal/config"
+	"gateway/internal/logging"
 	"gateway/internal/proxy"
 	"gateway/internal/sessionrecorder"
 	"gateway/internal/token"
@@ -62,7 +63,7 @@ func TestKubernetes(t *testing.T) {
 		},
 	}
 
-	logger, logs := testutil.NewObservedLogger()
+	logger, logs := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")
@@ -116,6 +117,7 @@ func TestKubernetes(t *testing.T) {
 		t,
 		logs,
 		"/apis/authentication.k8s.io/v1/selfsubjectreviews",
+		"",
 		expectedUser,
 		expectedResource,
 		http.StatusCreated,
@@ -139,7 +141,8 @@ func TestKubernetes(t *testing.T) {
 	testutil.AssertLogsForExecOrAttach(
 		t,
 		logs,
-		"/api/v1/namespaces/default/pods/test-pod/exec?command=cat&command=%2Fetc%2Fhostname&container=test-pod&stderr=true&stdout=true",
+		"/api/v1/namespaces/default/pods/test-pod/exec",
+		"command=cat&command=%2Fetc%2Fhostname&container=test-pod&stderr=true&stdout=true",
 		expectedUser,
 		expectedResource,
 		expectedHeader,
@@ -168,13 +171,11 @@ func TestKubernetes(t *testing.T) {
 
 	assert.Contains(t, string(output), "test-pod\n")
 
-	// Wait for the logs to be flushed
-	time.Sleep(100 * time.Millisecond)
-
 	testutil.AssertLogsForExecOrAttach(
 		t,
 		logs,
-		"/api/v1/namespaces/default/pods/test-pod/attach?container=test-pod&stderr=true&stdout=true",
+		"/api/v1/namespaces/default/pods/test-pod/attach",
+		"container=test-pod&stderr=true&stdout=true",
 		expectedUser,
 		expectedResource,
 		expectedHeader,

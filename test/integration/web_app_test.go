@@ -32,6 +32,7 @@ import (
 	testpb "google.golang.org/grpc/interop/grpc_testing"
 
 	gatewayconfig "gateway/internal/config"
+	"gateway/internal/logging"
 	"gateway/internal/proxy"
 	"gateway/internal/token"
 	"gateway/test/data"
@@ -73,7 +74,7 @@ func TestWebApp(t *testing.T) {
 		},
 	}
 
-	logger, logs := testutil.NewObservedLogger()
+	logger, logs := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")
@@ -169,7 +170,7 @@ func TestWebApp(t *testing.T) {
 		"type":    "WEB_APP",
 		"address": upstreamHost,
 	}
-	testutil.AssertLogsForREST(t, logs, "/", expectedUser, expectedResource, http.StatusOK)
+	testutil.AssertLogsForREST(t, logs, "/", "", expectedUser, expectedResource, http.StatusOK)
 }
 
 func TestWebApp_HTTP2(t *testing.T) { //nolint:tparallel // subtests share a transport and context closed by the parent
@@ -196,7 +197,7 @@ func TestWebApp_HTTP2(t *testing.T) { //nolint:tparallel // subtests share a tra
 		WebApp: &gatewayconfig.WebAppConfig{},
 	}
 
-	logger, _ := testutil.NewObservedLogger()
+	logger, _ := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")
@@ -359,7 +360,7 @@ func TestWebApp_GRPC(t *testing.T) { //nolint:tparallel // subtests share one co
 		WebApp: &gatewayconfig.WebAppConfig{},
 	}
 
-	logger, logs := testutil.NewObservedLogger()
+	logger, logs := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")
@@ -506,9 +507,9 @@ func TestWebApp_GRPC(t *testing.T) { //nolint:tparallel // subtests share one co
 	})
 }
 
-// awaitHTTPResponseLog waits for the nth http.response audit line for requestURL, and returns its
+// awaitHTTPResponseLog waits for the nth http.response audit line for path, and returns its
 // http object.
-func awaitHTTPResponseLog(t *testing.T, logs *observer.ObservedLogs, requestURL string, n int) map[string]any {
+func awaitHTTPResponseLog(t *testing.T, logs *observer.ObservedLogs, path string, n int) map[string]any {
 	t.Helper()
 
 	var response map[string]any
@@ -517,7 +518,7 @@ func awaitHTTPResponseLog(t *testing.T, logs *observer.ObservedLogs, requestURL 
 		entries := logs.FilterMessage("http.response").Filter(func(entry observer.LoggedEntry) bool {
 			httpObject, _ := entry.ContextMap()["http"].(map[string]any)
 
-			return httpObject["url"] == requestURL
+			return httpObject["path"] == path
 		}).All()
 
 		require.GreaterOrEqual(c, len(entries), n)

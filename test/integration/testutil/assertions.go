@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
 	authv1 "k8s.io/api/authentication/v1"
@@ -50,25 +50,33 @@ func AssertGetPods(t *testing.T, output []byte) {
 	assert.Equal(t, "test-pod", podList.Items[0].Name)
 }
 
-func filterHTTPLogs(logs *observer.ObservedLogs, url string) []observer.LoggedEntry {
+func filterHTTPLogs(logs *observer.ObservedLogs, path, query string) []observer.LoggedEntry {
 	return logs.Filter(func(entry observer.LoggedEntry) bool {
 		httpFields, ok := entry.ContextMap()["http"].(map[string]any)
 
-		return ok && httpFields["url"] == url
+		return ok && httpFields["path"] == path && httpFields["query"] == query
 	}).All()
 }
 
 func AssertLogsForREST(
 	t *testing.T,
 	logs *observer.ObservedLogs,
-	expectedURL string,
+	expectedPath, expectedQuery string,
 	expectedUser, expectedResource map[string]any,
 	expectedStatusCode int,
 ) {
 	t.Helper()
 
-	expectedLogs := filterHTTPLogs(logs, expectedURL)
-	require.Len(t, expectedLogs, 2, "expected 2 logs for URL %s, user %v", expectedURL, expectedUser)
+	expectedLogs := filterHTTPLogs(logs, expectedPath, expectedQuery)
+	require.Len(
+		t,
+		expectedLogs,
+		2,
+		"expected 2 logs for path %s, query %s, user %v",
+		expectedPath,
+		expectedQuery,
+		expectedUser,
+	)
 
 	requestLog := expectedLogs[0]
 	assert.Equal(t, "http.request", requestLog.Message)
@@ -85,15 +93,30 @@ func AssertLogsForREST(
 func AssertLogsForExecOrAttach(
 	t *testing.T,
 	logs *observer.ObservedLogs,
-	expectedURL string,
+	expectedPath, expectedQuery string,
 	expectedUser, expectedResource map[string]any,
 	expectedAsciicastHeader sessionrecorder.AsciicastHeader,
 	expectedAsciicastEvents []string,
 ) {
 	t.Helper()
 
-	expectedLogs := filterHTTPLogs(logs, expectedURL)
-	require.Len(t, expectedLogs, 3, "expected 3 logs for URL %s, user %v", expectedURL, expectedUser)
+	var expectedLogs []observer.LoggedEntry
+
+	// The session recording is logged when the gateway closes the connection, after kubectl may have returned.
+	require.Eventually(
+		t,
+		func() bool {
+			expectedLogs = filterHTTPLogs(logs, expectedPath, expectedQuery)
+
+			return len(expectedLogs) == 3
+		},
+		5*time.Second,
+		10*time.Millisecond,
+		"expected 3 logs for path %s, query %s, user %v",
+		expectedPath,
+		expectedQuery,
+		expectedUser,
+	)
 
 	requestLog := expectedLogs[0]
 	assert.Equal(t, "http.request", requestLog.Message)
@@ -129,25 +152,19 @@ func AssertLogsForExecOrAttach(
 	assert.Equal(t, requestID, sessionLog.ContextMap()["http"].(map[string]any)["id"])
 }
 
-type SSHChannelRequestLog struct {
-	Level   zapcore.Level
-	Request map[string]any
-}
-
-// AssertLogsForSSHChannelRequests asserts that the observed "SSH channel request" logs are exactly
+// AssertLogsForSSHChannelRequests asserts that the observed "ssh.channel_request" logs are exactly
 // expectedRequests, in the order the gateway logged them. Each direction is logged by its own
-// goroutine, so an order across directions holds only for causally ordered requests, such as an
-// exec request and the exit-status that follows it.
+// goroutine, so an order across directions holds only for causally ordered requests.
 func AssertLogsForSSHChannelRequests(
 	t *testing.T,
 	logs *observer.ObservedLogs,
 	expectedUser map[string]any,
-	expectedRequests []SSHChannelRequestLog,
+	expectedRequests []map[string]any,
 ) {
 	t.Helper()
 
-	requestLogs := logs.FilterMessage("SSH channel request").All()
-	actualRequests := make([]SSHChannelRequestLog, 0, len(requestLogs))
+	requestLogs := logs.FilterMessage("ssh.channel_request").All()
+	actualRequests := make([]map[string]any, 0, len(requestLogs))
 
 	for _, log := range requestLogs {
 		assert.Equal(t, expectedUser, log.ContextMap()["user"])
@@ -158,7 +175,7 @@ func AssertLogsForSSHChannelRequests(
 		requestField, ok := sshField["request"].(map[string]any)
 		require.True(t, ok, "ssh.request field should be a map")
 
-		actualRequests = append(actualRequests, SSHChannelRequestLog{Level: log.Level, Request: requestField})
+		actualRequests = append(actualRequests, requestField)
 	}
 
 	assert.Equal(t, expectedRequests, actualRequests)
@@ -167,8 +184,8 @@ func AssertLogsForSSHChannelRequests(
 func AssertLogsForSSHChannel(t *testing.T, logs *observer.ObservedLogs, expectedUser, expectedChannel map[string]any) {
 	t.Helper()
 
-	channelLogs := logs.FilterMessage("SSH channel opened").All()
-	require.NotEmpty(t, channelLogs, "expected at least 1 'SSH channel opened' log")
+	channelLogs := logs.FilterMessage("ssh.channel").All()
+	require.NotEmpty(t, channelLogs, "expected at least 1 'ssh.channel' log")
 
 	// Find the first log entry matching expectedChannel (ignoring unrelated
 	// channels such as different channel types within the same connection).
@@ -196,7 +213,7 @@ func AssertLogsForSSHChannel(t *testing.T, logs *observer.ObservedLogs, expected
 		return
 	}
 
-	t.Errorf("no 'SSH channel opened' log matching %v", expectedChannel)
+	t.Errorf("no 'ssh.channel' log matching %v", expectedChannel)
 }
 
 func AssertLogsForSSHGlobalRequest(
@@ -206,8 +223,8 @@ func AssertLogsForSSHGlobalRequest(
 ) {
 	t.Helper()
 
-	globalRequestLogs := logs.FilterMessage("SSH global request").All()
-	require.NotEmpty(t, globalRequestLogs, "expected at least 1 'SSH global request' log")
+	globalRequestLogs := logs.FilterMessage("ssh.global_request").All()
+	require.NotEmpty(t, globalRequestLogs, "expected at least 1 'ssh.global_request' log")
 
 	// Find the first log entry matching expectedGlobalRequest (ignoring unrelated
 	// global requests such as hostkeys-00@openssh.com sent by OpenSSH).
@@ -235,7 +252,7 @@ func AssertLogsForSSHGlobalRequest(
 		return
 	}
 
-	t.Errorf("no 'SSH global request' log matching %v", expectedGlobalRequest)
+	t.Errorf("no 'ssh.global_request' log matching %v", expectedGlobalRequest)
 }
 
 type PostgreSQLAuditLog struct {

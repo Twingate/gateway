@@ -37,8 +37,10 @@ var sessionFields = []zap.Field{
 	zap.Uint32("process_id", 42),
 }
 
-func newTestAuditor(core zapcore.Core) *auditor {
-	return newAuditor(zap.New(core), sessionFields)
+func newTestAuditor() (*auditor, *zapobserver.ObservedLogs) {
+	logger, logs := logging.NewObserved()
+
+	return newAuditor(logger.Audit, sessionFields), logs
 }
 
 func postgresqlFields(extra map[string]any) map[string]any {
@@ -70,10 +72,10 @@ func TestAuditor_PostgreSQLFields(t *testing.T) {
 	require.NoError(t, err)
 
 	claims := &token.GATClaims{Resource: token.Resource{ID: "resource-1", Address: "postgres.acme.int"}}
-	audit := newAuditor(logger.Audit.With(logging.ConnFields("test-conn-id", claims)...), sessionFields)
+	audit := newAuditor(logger.WithConn("test-conn-id", claims).Audit, sessionFields)
 
 	audit.onDownstreamMessage(&pgproto3.Query{String: "SELECT 1"})
-	require.NoError(t, logger.Audit.Sync())
+	require.NoError(t, logger.Close())
 
 	content, err := os.ReadFile(path) //nolint:gosec // G304: the audit log this test wrote to its temp directory
 	require.NoError(t, err)
@@ -213,8 +215,7 @@ func TestAuditor_ClientMessages(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := zapobserver.New(zap.InfoLevel)
-			a := newTestAuditor(core)
+			a, logs := newTestAuditor()
 
 			for _, msg := range tt.msgs {
 				a.onDownstreamMessage(msg)
@@ -294,8 +295,7 @@ func TestAuditor_ServerMessages(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := zapobserver.New(zap.InfoLevel)
-			a := newTestAuditor(core)
+			a, logs := newTestAuditor()
 
 			for _, msg := range tt.msgs {
 				a.onUpstreamMessage(msg)

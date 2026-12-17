@@ -100,7 +100,8 @@ func TestProxy_StartFailure(t *testing.T) {
 func TestProxy_AcceptError(t *testing.T) {
 	// A non-ErrClosed accept error is logged and stops the loop.
 	core, logs := observer.New(zap.ErrorLevel)
-	logger := logging.Logger{System: zap.New(core), Audit: zap.NewNop(), Session: zap.NewNop()}
+	logger := logging.NewNop()
+	logger.System = zap.New(core)
 	sshProxy := newTestProxyWithLogger(t, logger)
 
 	listener := newTestListener(t, "unused:22")
@@ -233,9 +234,10 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 	// downstream handshake succeeds first, then the error is surfaced, the downstream connection
 	// is torn down, and nothing is left tracked.
 	tests := []struct {
-		name    string
-		setup   func(t *testing.T, sshProxy *Proxy) string
-		wantErr string
+		name      string
+		setup     func(t *testing.T, sshProxy *Proxy) string
+		wantErr   string
+		wantLabel string
 	}{
 		{
 			name: "upstream config build failure",
@@ -253,7 +255,8 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 
 				return "unused:22"
 			},
-			wantErr: "failed to sign user certificate",
+			wantErr:   "failed to sign user certificate",
+			wantLabel: "upstream_config",
 		},
 		{
 			name: "upstream dial failure",
@@ -262,7 +265,8 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 
 				return closedPort(t)
 			},
-			wantErr: "connection refused",
+			wantErr:   "connection refused",
+			wantLabel: "unreachable_upstream",
 		},
 		{
 			name: "upstream SSH handshake failure",
@@ -287,7 +291,8 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 
 				return listener.Addr().String()
 			},
-			wantErr: "ssh: handshake failed",
+			wantErr:   "ssh: handshake failed",
+			wantLabel: "login_rejected",
 		},
 		{
 			name: "upstream host key not trusted",
@@ -301,7 +306,8 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 
 				return newEchoServer(t, caPublicKey(t, sshProxy.config.caProvider.gatewayUserCA())).addr
 			},
-			wantErr: "ssh: handshake failed",
+			wantErr:   "ssh: handshake failed",
+			wantLabel: "login_rejected",
 		},
 		{
 			name: "upstream rejects the proxy's user certificate",
@@ -312,16 +318,19 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 				// certificates.
 				return newEchoServer(t, testSigner(t).PublicKey()).addr
 			},
-			wantErr: "unable to authenticate",
+			wantErr:   "unable to authenticate",
+			wantLabel: "login_rejected",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			logger, logs := logging.NewObserved()
 			sshProxy := newTestProxy(t)
 			upstreamAddr := tt.setup(t, sshProxy)
 
-			clientConn, serverConn := newDownstreamConn(t, upstreamAddr)
+			clientConn, pipeConn := testutil.TCPPipe(t)
+			serverConn := newProxyConn(pipeConn, upstreamAddr, logger)
 
 			serveDone := make(chan error, 1)
 
@@ -334,6 +343,10 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 			require.NoError(t, err)
 
 			require.ErrorContains(t, waitErr(t, serveDone), tt.wantErr)
+
+			connectLogs := logs.FilterMessage("ssh.connect").All()
+			require.Len(t, connectLogs, 1)
+			assert.Equal(t, tt.wantLabel, connectLogs[0].ContextMap()["error"])
 
 			// The downstream connection is torn down and was never tracked.
 			assertConnClosed(t, client.Conn)
@@ -651,11 +664,11 @@ const (
 
 // newProxyConn wraps conn in the frontend.ProxyConn the proxy serves, with test GAT claims and
 // the address of the upstream the proxy dials.
-func newProxyConn(conn net.Conn, upstreamAddr string) *frontend.ProxyConn {
+func newProxyConn(conn net.Conn, upstreamAddr string, logger logging.Logger) *frontend.ProxyConn {
 	upstreamHost, port, _ := net.SplitHostPort(upstreamAddr)
 	upstreamPort, _ := strconv.Atoi(port)
 
-	proxyConn := frontend.NewProxyConn(conn, nil, nil, zap.NewNop(),
+	proxyConn := frontend.NewProxyConn(conn, nil, nil, logger,
 		frontend.CreateProxyConnMetrics(prometheus.NewRegistry()))
 	proxyConn.Claims = &token.GATClaims{
 		Resource: token.Resource{
@@ -680,7 +693,7 @@ func newDownstreamConn(t *testing.T, upstreamAddr string) (client net.Conn, serv
 
 	clientConn, serverConn := testutil.TCPPipe(t)
 
-	return clientConn, newProxyConn(serverConn, upstreamAddr)
+	return clientConn, newProxyConn(serverConn, upstreamAddr, logging.NewNop())
 }
 
 // testListener is a real loopback listener presenting accepted connections as the frontend.Conn
@@ -718,7 +731,7 @@ func (l *testListener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 
-	proxyConn := newProxyConn(conn, l.upstreamAddr)
+	proxyConn := newProxyConn(conn, l.upstreamAddr, logging.NewNop())
 
 	if l.panicConns > 0 {
 		l.panicConns--

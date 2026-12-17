@@ -11,7 +11,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
-	"go.uber.org/zap"
 
 	"gateway/internal/frontend"
 	"gateway/internal/logging"
@@ -104,7 +103,7 @@ func TestMisdirectedRequestMiddleware(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			connMetrics := frontend.CreateProxyConnMetrics(prometheus.NewRegistry())
-			conn := frontend.NewProxyConn(nil, nil, nil, zap.NewNop(), connMetrics)
+			conn := frontend.NewProxyConn(nil, nil, nil, logging.NewNop(), connMetrics)
 			conn.RequestedHost = tt.connectHost
 			conn.Claims = &token.GATClaims{
 				User: token.User{Username: "test@acme.com"},

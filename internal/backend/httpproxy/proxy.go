@@ -46,8 +46,7 @@ func NewProxy(cfg Config) *Proxy {
 	mux.Handle("/", cfg.Handler)
 
 	handler := metrics.HTTPMiddleware(cfg.Metrics, cfg.ResourceType, auditMiddleware(auditMiddlewareConfig{
-		next:   misdirectedRequestMiddleware(mux),
-		logger: cfg.Logger,
+		next: misdirectedRequestMiddleware(mux),
 	}))
 
 	errorLog, _ := zap.NewStdLogAt(cfg.Logger.System, zapcore.ErrorLevel)
