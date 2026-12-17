@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,6 +34,7 @@ const (
 	fieldDurationMS = "duration_ms"
 	fieldHeaders    = "headers"
 	fieldStatusCode = "status_code"
+	fieldTrailers   = "trailers"
 	fieldError      = "error"
 )
 
@@ -85,6 +87,33 @@ func (rw *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	}
 
 	return nil, nil, errFailedToHijack
+}
+
+// trailers returns the trailers set on the response, declared in the Trailer header or with
+// http.TrailerPrefix.
+func (rw *responseWriter) trailers() http.Header {
+	trailers := http.Header{}
+
+	// net/http fixes the names declared in the Trailer header when the header is written, so the
+	// declaration is read from the written header and the values from the live one.
+	for _, names := range rw.headers.Values("Trailer") {
+		for name := range strings.SplitSeq(names, ",") {
+			name = http.CanonicalHeaderKey(strings.TrimSpace(name))
+			if values, ok := rw.Header()[name]; ok {
+				trailers[name] = values
+			}
+		}
+	}
+
+	// Keys with http.TrailerPrefix are sent as trailers without a declaration. ReverseProxy uses
+	// them for trailers the upstream did not announce.
+	for key, values := range rw.Header() {
+		if name, ok := strings.CutPrefix(key, http.TrailerPrefix); ok {
+			trailers[http.CanonicalHeaderKey(name)] = values
+		}
+	}
+
+	return trailers
 }
 
 // Compile-time checks that responseWriter implements http.Flusher and http.Hijacker.
@@ -209,6 +238,12 @@ func responseFields(httpFields []zap.Field, start time.Time, rw *responseWriter)
 			zap.Any(fieldHeaders, redactCredentialHeaders(rw.headers)),
 			zap.Int(fieldStatusCode, rw.statusCode),
 		)
+
+		// Trailers are response metadata like the headers, and some protocols report the outcome
+		// in them: gRPC, for example, sends the call's status in the grpc-status trailer.
+		if trailers := rw.trailers(); len(trailers) > 0 {
+			fields = append(fields, zap.Any(fieldTrailers, redactCredentialHeaders(trailers)))
+		}
 	}
 
 	return fields
