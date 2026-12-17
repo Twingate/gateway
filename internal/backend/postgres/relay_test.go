@@ -37,7 +37,7 @@ func newTestRelay(t *testing.T) *testRelay {
 
 	clientConn, relayDownstreamConn := testutil.TCPPipe(t)
 	relayUpstreamConn, serverConn := testutil.TCPPipe(t)
-	core, auditLogs := zapobserver.New(zap.InfoLevel)
+	auditor, auditLogs := newTestAuditor()
 
 	return &testRelay{
 		relay: newRelay(
@@ -47,7 +47,7 @@ func newTestRelay(t *testing.T) *testRelay {
 				Conn:     relayUpstreamConn,
 				Frontend: pgproto3.NewFrontend(relayUpstreamConn, relayUpstreamConn),
 			},
-			newTestAuditor(core),
+			auditor,
 		),
 		auditLogs:  auditLogs,
 		client:     pgproto3.NewFrontend(clientConn, clientConn),

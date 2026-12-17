@@ -14,8 +14,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/crypto/ssh"
 
 	gatewayconfig "gateway/internal/config"
@@ -104,8 +102,7 @@ func TestConnPair_LogsChannelForwardingDetails(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.Logger{System: zap.New(core), Audit: zap.New(core), Session: zap.NewNop()}
+			logger, logs := logging.NewObserved()
 			conns := newProxyConnsWithLogger(t, logger)
 			done := conns.serve(t)
 
@@ -221,7 +218,7 @@ func TestConnPair_ChannelAuditLine(t *testing.T) {
 	claims := &token.GATClaims{
 		Resource: token.Resource{ID: "resource-1", Type: token.ResourceTypeSSH, Address: "ssh.acme.int"},
 	}
-	logger.Audit = logger.Audit.With(logging.ConnFields("test-conn-id", claims)...)
+	logger = logger.WithConn("test-conn-id", claims)
 
 	conns := newProxyConnsWithLogger(t, logger)
 	done := conns.serve(t)
@@ -234,7 +231,7 @@ func TestConnPair_ChannelAuditLine(t *testing.T) {
 	})
 	openChannel(t, conns.client, conns.server, channelTypeDirectTCPIP, openPayload)
 	conns.close(t, done)
-	require.NoError(t, logger.Audit.Sync())
+	require.NoError(t, logger.Close())
 
 	content, err := os.ReadFile(path) //nolint:gosec // G304: the audit log this test wrote to its temp directory
 	require.NoError(t, err)
@@ -294,9 +291,7 @@ func TestConnPair_SourceAcceptFailure(t *testing.T) {
 	proxyUpstream, upstreamServer := sshPipe(t)
 	target := acceptChannel(t, upstreamServer)
 
-	core, logs := observer.New(zap.DebugLevel)
-
-	logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+	logger, logs := logging.NewObserved()
 	pair := NewConnPair(logger, testSSHContext, connection{}, *proxyUpstream, &defaultSessionRecorderFactory{})
 	forwardDeadChannel(t, pair, proxyUpstream.conn, "direct-tcpip")
 
@@ -451,8 +446,7 @@ func TestConnPair_LogsGlobalRequestForwardingDetails(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.Logger{System: zap.New(core), Audit: zap.New(core), Session: zap.NewNop()}
+			logger, logs := logging.NewObserved()
 			conns := newProxyConnsWithLogger(t, logger)
 			done := conns.serve(t)
 
@@ -487,8 +481,7 @@ func TestConnPair_LogsGlobalRequestForwardingDetails(t *testing.T) {
 }
 
 func TestConnPair_LogsRejectedGlobalRequestDetails(t *testing.T) {
-	core, logs := observer.New(zap.DebugLevel)
-	logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+	logger, logs := logging.NewObserved()
 	conns := newProxyConnsWithLogger(t, logger)
 	done := conns.serve(t)
 
@@ -574,9 +567,7 @@ func TestConnPair_GlobalRequestSendError(t *testing.T) {
 
 	close(requests)
 
-	core, logs := observer.New(zap.DebugLevel)
-
-	logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+	logger, logs := logging.NewObserved()
 	pair := NewConnPair(logger, testSSHContext, *proxyDownstream, *proxyUpstream, &defaultSessionRecorderFactory{})
 	pair.handleGlobalRequests(requests, proxyUpstream.conn, nil, labelDownstream)
 
@@ -629,7 +620,7 @@ func TestConnPair_ServePanicClosesConnections(t *testing.T) {
 	channels <- panickingNewChannel{}
 
 	downstream := connection{conn: proxyDownstream.conn, channels: channels, requests: proxyDownstream.requests}
-	pair := NewConnPair(newTestLogger(t), testSSHContext, downstream, *proxyUpstream, &defaultSessionRecorderFactory{})
+	pair := NewConnPair(logging.NewNop(), testSSHContext, downstream, *proxyUpstream, &defaultSessionRecorderFactory{})
 
 	done := make(chan error, 1)
 
@@ -807,8 +798,7 @@ func TestConnPair_CloseErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.Logger{System: zap.New(core), Audit: zap.New(core), Session: zap.NewNop()}
+			logger, logs := logging.NewObserved()
 
 			tt.run(t, logger)
 
@@ -841,7 +831,7 @@ type proxyConns struct {
 func newProxyConns(t *testing.T) *proxyConns {
 	t.Helper()
 
-	return newProxyConnsWithLogger(t, newTestLogger(t))
+	return newProxyConnsWithLogger(t, logging.NewNop())
 }
 
 // newProxyConnsWithLogger is newProxyConns with a caller-supplied logger, for tests asserting

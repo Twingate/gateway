@@ -100,7 +100,8 @@ func TestProxy_StartFailure(t *testing.T) {
 func TestProxy_AcceptError(t *testing.T) {
 	// A non-ErrClosed accept error is logged and stops the loop.
 	core, logs := observer.New(zap.ErrorLevel)
-	logger := logging.Logger{System: zap.New(core), Audit: zap.NewNop(), Session: zap.NewNop()}
+	logger := logging.NewNop()
+	logger.System = zap.New(core)
 	sshProxy := newTestProxyWithLogger(t, logger)
 
 	listener := newTestListener(t, "unused:22")
@@ -324,14 +325,12 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.InfoLevel)
-			sshProxy := newTestProxyWithLogger(
-				t,
-				logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()},
-			)
+			logger, logs := logging.NewObserved()
+			sshProxy := newTestProxy(t)
 			upstreamAddr := tt.setup(t, sshProxy)
 
-			clientConn, serverConn := newDownstreamConn(t, upstreamAddr)
+			clientConn, pipeConn := testutil.TCPPipe(t)
+			serverConn := newProxyConn(pipeConn, upstreamAddr, logger)
 
 			serveDone := make(chan error, 1)
 
@@ -665,11 +664,11 @@ const (
 
 // newProxyConn wraps conn in the frontend.ProxyConn the proxy serves, with test GAT claims and
 // the address of the upstream the proxy dials.
-func newProxyConn(conn net.Conn, upstreamAddr string) *frontend.ProxyConn {
+func newProxyConn(conn net.Conn, upstreamAddr string, logger logging.Logger) *frontend.ProxyConn {
 	upstreamHost, port, _ := net.SplitHostPort(upstreamAddr)
 	upstreamPort, _ := strconv.Atoi(port)
 
-	proxyConn := frontend.NewProxyConn(conn, nil, nil, zap.NewNop(),
+	proxyConn := frontend.NewProxyConn(conn, nil, nil, logger,
 		frontend.CreateProxyConnMetrics(prometheus.NewRegistry()))
 	proxyConn.Claims = &token.GATClaims{
 		Resource: token.Resource{
@@ -694,7 +693,7 @@ func newDownstreamConn(t *testing.T, upstreamAddr string) (client net.Conn, serv
 
 	clientConn, serverConn := testutil.TCPPipe(t)
 
-	return clientConn, newProxyConn(serverConn, upstreamAddr)
+	return clientConn, newProxyConn(serverConn, upstreamAddr, logging.NewNop())
 }
 
 // testListener is a real loopback listener presenting accepted connections as the frontend.Conn
@@ -732,7 +731,7 @@ func (l *testListener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 
-	proxyConn := newProxyConn(conn, l.upstreamAddr)
+	proxyConn := newProxyConn(conn, l.upstreamAddr, logging.NewNop())
 
 	if l.panicConns > 0 {
 		l.panicConns--

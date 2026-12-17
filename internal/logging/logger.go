@@ -13,6 +13,7 @@ import (
 	"github.com/DeRuina/timberjack"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"gateway/internal/config"
 	"gateway/internal/token"
@@ -30,10 +31,84 @@ const (
 
 type Logger struct {
 	System  *zap.Logger
-	Audit   *zap.Logger
-	Session *zap.Logger
+	Audit   AuditLogger
+	Session SessionLogger
 
 	writers writers
+}
+
+func newSystemLogger(writer zapcore.WriteSyncer, level zapcore.Level) *zap.Logger {
+	encoder := zapcore.NewJSONEncoder(zapcore.EncoderConfig{
+		TimeKey:        "ts",
+		LevelKey:       "levelname",
+		NameKey:        "logger",
+		CallerKey:      "caller",
+		MessageKey:     "message",
+		LineEnding:     zapcore.DefaultLineEnding,
+		EncodeLevel:    zapcore.LowercaseLevelEncoder,
+		EncodeTime:     utcTimeEncoder,
+		EncodeDuration: zapcore.SecondsDurationEncoder,
+		EncodeCaller:   zapcore.ShortCallerEncoder,
+	})
+
+	return zap.New(zapcore.NewCore(encoder, writer, level), zap.AddCaller()).
+		Named(SystemLoggerName).
+		With(zap.String("version", version.Version))
+}
+
+type AuditLogger struct {
+	logger *zap.Logger
+}
+
+func newAuditLogger(writer zapcore.WriteSyncer) AuditLogger {
+	encoder := zapcore.NewJSONEncoder(zapcore.EncoderConfig{
+		TimeKey:        "ts",
+		NameKey:        "category",
+		MessageKey:     "event",
+		LineEnding:     zapcore.DefaultLineEnding,
+		EncodeTime:     utcTimeEncoder,
+		EncodeDuration: zapcore.SecondsDurationEncoder,
+	})
+	logger := zap.New(zapcore.NewCore(encoder, writer, zapcore.InfoLevel)).
+		Named(AuditLoggerName).
+		With(zap.String("version", auditLogSchemaVersion))
+
+	return AuditLogger{logger: logger}
+}
+
+func (l AuditLogger) With(fields ...zap.Field) AuditLogger {
+	return AuditLogger{logger: l.logger.With(fields...)}
+}
+
+func (l AuditLogger) LogEvent(name string, fields ...zap.Field) {
+	l.logger.Info(name, fields...)
+}
+
+type SessionLogger struct {
+	logger *zap.Logger
+}
+
+func newSessionLogger(writer zapcore.WriteSyncer) SessionLogger {
+	encoder := zapcore.NewJSONEncoder(zapcore.EncoderConfig{
+		TimeKey:        "ts",
+		NameKey:        "category",
+		LineEnding:     zapcore.DefaultLineEnding,
+		EncodeTime:     utcTimeEncoder,
+		EncodeDuration: zapcore.SecondsDurationEncoder,
+	})
+	logger := zap.New(zapcore.NewCore(encoder, writer, zapcore.InfoLevel)).
+		Named(SessionLoggerName).
+		With(zap.String("version", sessionRecordingSchemaVersion))
+
+	return SessionLogger{logger: logger}
+}
+
+func (l SessionLogger) With(fields ...zap.Field) SessionLogger {
+	return SessionLogger{logger: l.logger.With(fields...)}
+}
+
+func (l SessionLogger) LogSegment(fields ...zap.Field) {
+	l.logger.Info("", fields...)
 }
 
 // New builds the loggers from the log configuration. Categories configured with the same output
@@ -42,60 +117,70 @@ func New(cfg config.LogConfig) (Logger, error) {
 	w := writers{}
 	logger := Logger{writers: w}
 
-	var err error
-
-	logger.System, err = w.newLogger(
-		SystemLoggerName,
-		cfg.System.Output,
-		cfg.System.Level,
-		systemEncoderConfig(),
-		zap.String("version", version.Version),
-	)
+	writer, err := w.open(cfg.System.Output)
 	if err != nil {
-		return Logger{}, err
+		return Logger{}, fmt.Errorf("%s: %w", SystemLoggerName, err)
 	}
 
-	logger.Audit, err = w.newLogger(
-		AuditLoggerName,
-		cfg.Audit.Output,
-		zapcore.InfoLevel,
-		auditEncoderConfig(),
-		zap.String("version", auditLogSchemaVersion),
-	)
+	logger.System = newSystemLogger(writer, cfg.System.Level)
+
+	writer, err = w.open(cfg.Audit.Output)
 	if err != nil {
 		_ = logger.Close()
 
-		return Logger{}, err
+		return Logger{}, fmt.Errorf("%s: %w", AuditLoggerName, err)
 	}
 
-	logger.Session, err = w.newLogger(
-		SessionLoggerName,
-		cfg.SessionRecording.Output,
-		zapcore.InfoLevel,
-		sessionEncoderConfig(),
-		zap.String("version", sessionRecordingSchemaVersion),
-	)
+	logger.Audit = newAuditLogger(writer)
+
+	writer, err = w.open(cfg.SessionRecording.Output)
 	if err != nil {
 		_ = logger.Close()
 
-		return Logger{}, err
+		return Logger{}, fmt.Errorf("%s: %w", SessionLoggerName, err)
 	}
+
+	logger.Session = newSessionLogger(writer)
 
 	return logger, nil
 }
 
 func NewNop() Logger {
-	return Logger{System: zap.NewNop(), Audit: zap.NewNop(), Session: zap.NewNop()}
+	return Logger{
+		System:  zap.NewNop(),
+		Audit:   AuditLogger{logger: zap.NewNop()},
+		Session: SessionLogger{logger: zap.NewNop()},
+	}
 }
 
-// ConnFields returns the fields every audit and session recording line of a connection carries.
-func ConnFields(connID string, claims *token.GATClaims) []zap.Field {
-	return []zap.Field{
-		zap.String("conn_id", connID),
+// NewObserved returns a logger for tests whose categories all record into one observer.
+func NewObserved() (Logger, *observer.ObservedLogs) {
+	core, logs := observer.New(zap.DebugLevel)
+	logger := zap.New(core)
+
+	return Logger{
+		System:  logger.Named(SystemLoggerName),
+		Audit:   AuditLogger{logger: logger.Named(AuditLoggerName)},
+		Session: SessionLogger{logger: logger.Named(SessionLoggerName)},
+	}, logs
+}
+
+// WithConn adds the connection fields to every logger.
+func (l Logger) WithConn(connID string, claims *token.GATClaims) Logger {
+	connIDField := zap.String("conn_id", connID)
+	resourceField := zap.Object("resource", claims.Resource)
+	identityFields := []zap.Field{
+		connIDField,
 		zap.Object("user", claims.User),
 		zap.Object("device", claims.Device),
-		zap.Object("resource", claims.Resource),
+		resourceField,
 	}
+
+	l.System = l.System.With(connIDField, resourceField)
+	l.Audit = l.Audit.With(identityFields...)
+	l.Session = l.Session.With(identityFields...)
+
+	return l
 }
 
 // Close stops the timberjack writers so an ongoing backup compression for a file can finish.
@@ -115,60 +200,6 @@ func (l Logger) Close() error {
 // writers holds every writer opened so far, keyed by output name or file path.
 // Loggers configured with the same output share one writer.
 type writers map[string]zapcore.WriteSyncer
-
-func (w writers) newLogger(
-	name string,
-	output config.LogOutputConfig,
-	level zapcore.Level,
-	encoderConfig zapcore.EncoderConfig,
-	fields ...zap.Field,
-) (*zap.Logger, error) {
-	writer, err := w.open(output)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
-
-	core := zapcore.NewCore(zapcore.NewJSONEncoder(encoderConfig), writer, level)
-	logger := zap.New(core, zap.WithCaller(encoderConfig.CallerKey != ""))
-
-	return logger.Named(name).With(fields...), nil
-}
-
-func systemEncoderConfig() zapcore.EncoderConfig {
-	return zapcore.EncoderConfig{
-		TimeKey:        "ts",
-		LevelKey:       "levelname",
-		NameKey:        "logger",
-		CallerKey:      "caller",
-		MessageKey:     "message",
-		LineEnding:     zapcore.DefaultLineEnding,
-		EncodeLevel:    zapcore.LowercaseLevelEncoder,
-		EncodeTime:     utcTimeEncoder,
-		EncodeDuration: zapcore.SecondsDurationEncoder,
-		EncodeCaller:   zapcore.ShortCallerEncoder,
-	}
-}
-
-func auditEncoderConfig() zapcore.EncoderConfig {
-	return zapcore.EncoderConfig{
-		TimeKey:        "ts",
-		NameKey:        "category",
-		MessageKey:     "event",
-		LineEnding:     zapcore.DefaultLineEnding,
-		EncodeTime:     utcTimeEncoder,
-		EncodeDuration: zapcore.SecondsDurationEncoder,
-	}
-}
-
-func sessionEncoderConfig() zapcore.EncoderConfig {
-	return zapcore.EncoderConfig{
-		TimeKey:        "ts",
-		NameKey:        "category",
-		LineEnding:     zapcore.DefaultLineEnding,
-		EncodeTime:     utcTimeEncoder,
-		EncodeDuration: zapcore.SecondsDurationEncoder,
-	}
-}
 
 func utcTimeEncoder(t time.Time, enc zapcore.PrimitiveArrayEncoder) {
 	zapcore.ISO8601TimeEncoder(t.UTC(), enc)

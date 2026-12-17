@@ -166,7 +166,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	// Reject duplicates without forwarding: signaling a second session start would send on
 	// the already-closed started channel.
 	if isSessionStartReq && h.sessionStarted {
-		h.logger.Audit.Error(
+		h.logger.Audit.LogEvent(
 			"ssh.channel_request",
 			zap.Dict(fieldSSH, h.sshRequestCtx.sshFields(
 				zap.Dict(fieldChannel, h.sshRequestCtx.channelFields()...),
@@ -181,7 +181,7 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 	accepted, err := h.targetChannel.SendRequest(req.Type, req.WantReply, req.Payload)
 	if err != nil {
 		h.logger.System.Error("Failed to forward channel request", zap.Error(err))
-		h.logger.Audit.Error(
+		h.logger.Audit.LogEvent(
 			"ssh.channel_request",
 			zap.Dict(fieldSSH, h.sshRequestCtx.sshFields(
 				zap.Dict(fieldChannel, h.sshRequestCtx.channelFields()...),
@@ -198,14 +198,8 @@ func (h *RequestHandler) forwardRequest(req *ssh.Request) (accepted, startSessio
 		extraRequestFields = append(extraRequestFields, zap.Bool(fieldAccepted, accepted))
 	}
 
-	level := zap.InfoLevel
-	if auditIgnoredChannelRequests[req.Type] {
-		level = zap.DebugLevel
-	}
-
-	// Check first so the fields are only built when the entry is actually written.
-	if ce := h.logger.Audit.Check(level, "ssh.channel_request"); ce != nil {
-		ce.Write(zap.Dict(fieldSSH, h.sshRequestCtx.sshFields(
+	if !auditIgnoredChannelRequests[req.Type] {
+		h.logger.Audit.LogEvent("ssh.channel_request", zap.Dict(fieldSSH, h.sshRequestCtx.sshFields(
 			zap.Dict(fieldChannel, h.sshRequestCtx.channelFields()...),
 			zap.Dict(fieldRequest, requestFields(req.Type, h.sshRequestCtx.source, extraRequestFields...)...),
 		)...))

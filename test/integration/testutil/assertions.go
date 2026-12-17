@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
 	authv1 "k8s.io/api/authentication/v1"
@@ -145,25 +144,19 @@ func AssertLogsForExecOrAttach(
 	assert.Equal(t, requestID, sessionLog.ContextMap()["http"].(map[string]any)["id"])
 }
 
-type SSHChannelRequestLog struct {
-	Level   zapcore.Level
-	Request map[string]any
-}
-
 // AssertLogsForSSHChannelRequests asserts that the observed "ssh.channel_request" logs are exactly
 // expectedRequests, in the order the gateway logged them. Each direction is logged by its own
-// goroutine, so an order across directions holds only for causally ordered requests, such as an
-// exec request and the exit-status that follows it.
+// goroutine, so an order across directions holds only for causally ordered requests.
 func AssertLogsForSSHChannelRequests(
 	t *testing.T,
 	logs *observer.ObservedLogs,
 	expectedUser map[string]any,
-	expectedRequests []SSHChannelRequestLog,
+	expectedRequests []map[string]any,
 ) {
 	t.Helper()
 
 	requestLogs := logs.FilterMessage("ssh.channel_request").All()
-	actualRequests := make([]SSHChannelRequestLog, 0, len(requestLogs))
+	actualRequests := make([]map[string]any, 0, len(requestLogs))
 
 	for _, log := range requestLogs {
 		assert.Equal(t, expectedUser, log.ContextMap()["user"])
@@ -174,7 +167,7 @@ func AssertLogsForSSHChannelRequests(
 		requestField, ok := sshField["request"].(map[string]any)
 		require.True(t, ok, "ssh.request field should be a map")
 
-		actualRequests = append(actualRequests, SSHChannelRequestLog{Level: log.Level, Request: requestField})
+		actualRequests = append(actualRequests, requestField)
 	}
 
 	assert.Equal(t, expectedRequests, actualRequests)

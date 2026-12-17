@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	gatewayconfig "gateway/internal/config"
+	"gateway/internal/logging"
 	"gateway/internal/proxy"
 	"gateway/internal/sessionrecorder"
 	"gateway/internal/token"
@@ -68,7 +69,7 @@ func TestConcurrentUsers(t *testing.T) {
 		},
 	}
 
-	logger, logs := testutil.NewObservedLogger()
+	logger, logs := logging.NewObserved()
 
 	p, err := proxy.NewProxy(&config, prometheus.NewRegistry(), logger)
 	require.NoError(t, err, "failed to create proxy")

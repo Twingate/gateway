@@ -186,7 +186,7 @@ func (p *Proxy) Start(listener net.Listener) error {
 		p.config.TLS,
 		channels,
 		p.registry,
-		p.logger.System,
+		p.logger,
 	)
 	if err != nil {
 		_ = listener.Close()

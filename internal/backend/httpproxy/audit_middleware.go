@@ -117,15 +117,13 @@ func recordUpgradeHeaders(res *http.Response) error {
 }
 
 type auditMiddlewareConfig struct {
-	next   http.Handler
-	logger logging.Logger
+	next http.Handler
 }
 
 func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		conn := ProxyConnFromContext(r.Context())
-		connFields := logging.ConnFields(conn.ID, conn.Claims)
 		httpFields := []zap.Field{
 			zap.String(fieldID, uuid.New().String()),
 			zap.String(fieldMethod, r.Method),
@@ -134,17 +132,16 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 			zap.String(fieldQuery, r.URL.RawQuery),
 		}
 
-		logger := config.logger
-		logger.Audit = logger.Audit.With(connFields...)
-		// Session recordings share the request ID and connection fields with the audit log, so a
-		// recording can be tied back to the request and user that started it.
-		logger.Session = logger.Session.With(connFields...).With(zap.Dict(fieldHTTP, httpFields...))
+		logger := conn.GetLogger()
+		// Session recordings share the request ID with the audit log, so a recording can be tied
+		// back to the request that started it.
+		logger.Session = logger.Session.With(zap.Dict(fieldHTTP, httpFields...))
 
-		logger.Audit.Info("http.request", zap.Dict(fieldHTTP, requestFields(httpFields, r)...))
+		logger.Audit.LogEvent("http.request", zap.Dict(fieldHTTP, requestFields(httpFields, r)...))
 
 		rw := &responseWriter{ResponseWriter: w}
 		rw.onHijack = func() {
-			logger.Audit.Info("http.response", zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...))
+			logger.Audit.LogEvent("http.response", zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...))
 		}
 
 		defer func() {
@@ -156,7 +153,7 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 			switch {
 			case rw.hijacked && failed:
 				// The status 101 line was written at the hijack, so the failure needs its own event.
-				logger.Audit.Error(
+				logger.Audit.LogEvent(
 					"http.disconnect",
 					zap.Dict(fieldHTTP, httpFields...),
 					zap.String(fieldError, "internal_error"),
@@ -164,14 +161,14 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 			case rw.hijacked:
 				// The status 101 line is written at the hijack.
 			case failed:
-				logger.Audit.Error(
+				logger.Audit.LogEvent(
 					"http.response",
 					zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...),
 					zap.String(fieldError, "internal_error"),
 				)
 			case aborted:
 				// The response ended early: the upstream failed, or the client closed the connection.
-				logger.Audit.Error(
+				logger.Audit.LogEvent(
 					"http.response",
 					zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...),
 					zap.String(fieldError, "aborted"),
@@ -182,7 +179,7 @@ func auditMiddleware(config auditMiddlewareConfig) http.Handler {
 					rw.statusCode, rw.headers = http.StatusOK, rw.Header()
 				}
 
-				logger.Audit.Info("http.response", zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...))
+				logger.Audit.LogEvent("http.response", zap.Dict(fieldHTTP, responseFields(httpFields, start, rw)...))
 			}
 
 			if recovered != nil {

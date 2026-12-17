@@ -19,6 +19,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -174,7 +175,7 @@ func TestAuditMiddleware(t *testing.T) {
 			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				reverseProxy.ServeHTTP(w, r)
 
-				LoggerFromContext(r.Context()).Session.Info("", zap.Int("asciicast_sequence_num", 1))
+				LoggerFromContext(r.Context()).Session.LogSegment(zap.Int("asciicast_sequence_num", 1))
 			}),
 			want: []map[string]any{
 				requestLine(nil),
@@ -272,7 +273,10 @@ func TestAuditMiddleware(t *testing.T) {
 					Groups:   []string{"OnCall", "Engineering"},
 				},
 			}
-			conn := &frontend.ProxyConn{ID: "conn-id-1", Claims: claims}
+			connMetrics := frontend.CreateProxyConnMetrics(prometheus.NewRegistry())
+			conn := frontend.NewProxyConn(nil, nil, nil, logger.WithConn("conn-id-1", claims), connMetrics)
+			conn.ID = "conn-id-1"
+			conn.Claims = claims
 			ctx := context.WithValue(t.Context(), ConnContextKey{}, conn)
 			request := httptest.NewRequestWithContext(ctx, "GET", "/api?watch=true", nil)
 			request.Header.Set("Kubectl-Command", "kubectl exec")
@@ -294,8 +298,7 @@ func TestAuditMiddleware(t *testing.T) {
 				}()
 
 				auditMiddleware(auditMiddlewareConfig{
-					next:   tt.handler,
-					logger: logger,
+					next: tt.handler,
 				}).ServeHTTP(recorder, request)
 			}()
 

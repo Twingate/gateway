@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 
 	"gateway/internal/frontend"
 	"gateway/internal/logging"
@@ -47,6 +46,7 @@ type mockConnListener struct {
 
 	claims    *token.GATClaims
 	tlsConfig *tls.Config
+	logger    logging.Logger
 }
 
 func (l *mockConnListener) Accept() (net.Conn, error) {
@@ -56,7 +56,7 @@ func (l *mockConnListener) Accept() (net.Conn, error) {
 	}
 
 	connMetrics := frontend.CreateProxyConnMetrics(prometheus.NewRegistry())
-	proxyConn := frontend.NewProxyConn(conn, l.tlsConfig, nil, zap.NewNop(), connMetrics)
+	proxyConn := frontend.NewProxyConn(conn, l.tlsConfig, nil, l.logger, connMetrics)
 	proxyConn.ID = "test-conn"
 	proxyConn.RequestedHost = "127.0.0.1"
 	proxyConn.UpstreamHost = "localhost"
@@ -68,7 +68,7 @@ func (l *mockConnListener) Accept() (net.Conn, error) {
 func TestProxyConnFromContext(t *testing.T) {
 	t.Run("Returns ProxyConn from context", func(t *testing.T) {
 		connMetrics := frontend.CreateProxyConnMetrics(prometheus.NewRegistry())
-		expected := frontend.NewProxyConn(nil, nil, nil, zap.NewNop(), connMetrics)
+		expected := frontend.NewProxyConn(nil, nil, nil, logging.NewNop(), connMetrics)
 
 		ctx := context.WithValue(t.Context(), ConnContextKey{}, expected)
 
@@ -99,7 +99,7 @@ func TestProxy_ForwardRequest(t *testing.T) {
 	})
 
 	go func() {
-		_ = proxy.Start(&mockConnListener{Listener: listener, claims: plaintextClaims})
+		_ = proxy.Start(&mockConnListener{Listener: listener, claims: plaintextClaims, logger: logging.NewNop()})
 	}()
 
 	defer func() {
@@ -138,7 +138,12 @@ func TestProxy_ForwardRequest_HTTP2(t *testing.T) {
 	})
 
 	go func() {
-		_ = proxy.Start(&mockConnListener{Listener: listener, claims: tlsClaims, tlsConfig: tlsConfig})
+		_ = proxy.Start(&mockConnListener{
+			Listener:  listener,
+			claims:    tlsClaims,
+			tlsConfig: tlsConfig,
+			logger:    logging.NewNop(),
+		})
 	}()
 
 	defer func() {
@@ -169,17 +174,18 @@ func TestProxy_AuditRedirectedRequest(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	core, logs := observer.New(zap.DebugLevel)
+	logger, logs := logging.NewObserved()
+	logger.System = zap.NewNop()
 
 	proxy := NewProxy(Config{
 		Metrics:      metrics.RegisterHTTPMetrics(prometheus.NewRegistry()),
 		ResourceType: metrics.ResourceTypeKubernetes,
 		Handler:      http.NotFoundHandler(),
-		Logger:       logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()},
+		Logger:       logging.NewNop(),
 	})
 
 	go func() {
-		_ = proxy.Start(&mockConnListener{Listener: listener, claims: plaintextClaims})
+		_ = proxy.Start(&mockConnListener{Listener: listener, claims: plaintextClaims, logger: logger})
 	}()
 
 	defer func() {
@@ -262,6 +268,7 @@ func TestProxy_Start_UpgradesTLS(t *testing.T) {
 					Listener:  listener,
 					claims:    tt.claims,
 					tlsConfig: &tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS13},
+					logger:    logging.NewNop(),
 				})
 			}()
 
@@ -312,7 +319,7 @@ func TestProxy_Shutdown(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- proxy.Start(&mockConnListener{Listener: listener, claims: plaintextClaims})
+		done <- proxy.Start(&mockConnListener{Listener: listener, claims: plaintextClaims, logger: logging.NewNop()})
 	}()
 
 	err = proxy.Shutdown(context.Background())

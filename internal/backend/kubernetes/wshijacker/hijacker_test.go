@@ -16,9 +16,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 
 	"gateway/internal/config"
+	"gateway/internal/logging"
 	"gateway/internal/sessionrecorder"
 )
 
@@ -79,7 +79,7 @@ func mockNewConn(conn net.Conn, _ sessionrecorder.Recorder, _ sessionrecorder.As
 }
 
 func mockNewRecorder() sessionrecorder.Recorder {
-	return sessionrecorder.New(zap.NewNop(), config.SessionRecordingSegmentConfig{})
+	return sessionrecorder.New(logging.NewNop().Session, config.SessionRecordingSegmentConfig{})
 }
 
 func TestHijacker_New(t *testing.T) {

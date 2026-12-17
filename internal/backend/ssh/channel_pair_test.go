@@ -14,8 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/crypto/ssh"
 
 	"gateway/internal/logging"
@@ -124,8 +122,7 @@ func TestChannelPair_ForwardsRequests(t *testing.T) {
 func TestChannelPair_RequestLogsCarryChannelFieldsBothDirections(t *testing.T) {
 	// The forwarding details parsed at channel open must appear on request logs for both
 	// directions; a request from the target keeps the channel's own source and names its sender.
-	core, logs := observer.New(zap.DebugLevel)
-	logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+	logger, logs := logging.NewObserved()
 	channels := newProxyChannels(t, channelTypeDirectTCPIP)
 	channels.logger = logger
 	channels.channelFields = []zap.Field{zap.String("test-extra", "test-value")}
@@ -164,8 +161,7 @@ func TestChannelPair_SessionRequestLogsAcceptedOnlyWithReply(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+			logger, logs := logging.NewObserved()
 			channels := newProxyChannels(t, channelTypeSession)
 			channels.logger = logger
 			done := channels.serve(t)
@@ -192,30 +188,29 @@ func TestChannelPair_SessionRequestLogsAcceptedOnlyWithReply(t *testing.T) {
 	}
 }
 
-func TestChannelPair_RequestLogLevelByType(t *testing.T) {
+func TestChannelPair_AuditIgnoredChannelRequests(t *testing.T) {
 	tests := []struct {
 		name      string
 		reqType   string
 		payload   []byte
-		wantLevel zapcore.Level
+		wantLines int
 	}{
 		{
 			name:      "unknown custom type",
 			reqType:   "probe@example.com",
-			wantLevel: zap.InfoLevel,
+			wantLines: 1,
 		},
 		{
 			name:      "terminal mechanic",
 			reqType:   requestTypeWindowChange,
 			payload:   ssh.Marshal(windowChangeReq{WidthColumns: 80, HeightRows: 24}),
-			wantLevel: zap.DebugLevel,
+			wantLines: 0,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+			logger, logs := logging.NewObserved()
 			channels := newProxyChannels(t, channelTypeSession)
 			channels.logger = logger
 			done := channels.serve(t)
@@ -223,9 +218,7 @@ func TestChannelPair_RequestLogLevelByType(t *testing.T) {
 			channels.sendRequestAwaitReply(t, tt.reqType, tt.payload)
 
 			// Assert before the shell below adds a log entry of its own.
-			entries := logs.FilterMessage("ssh.channel_request").All()
-			require.Len(t, entries, 1)
-			assert.Equal(t, tt.wantLevel, entries[0].Level)
+			assert.Len(t, logs.FilterMessage("ssh.channel_request").All(), tt.wantLines)
 
 			// Neither request starts the session; without the shell, serve() waits out
 			// sessionStartTimeout.
@@ -265,8 +258,7 @@ func TestChannelPair_RequestLogFieldsByType(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, logs := observer.New(zap.DebugLevel)
-			logger := logging.Logger{System: zap.NewNop(), Audit: zap.New(core), Session: zap.NewNop()}
+			logger, logs := logging.NewObserved()
 			channels := newProxyChannels(t, channelTypeSession)
 			channels.logger = logger
 			done := channels.serve(t)
@@ -625,8 +617,7 @@ func TestChannelPair_SessionStartTimeout(t *testing.T) {
 }
 
 func TestChannelPair_SessionShellRecording(t *testing.T) {
-	core, logs := observer.New(zap.DebugLevel)
-	logger := logging.Logger{System: zap.NewNop(), Audit: zap.NewNop(), Session: zap.New(core)}
+	logger, logs := logging.NewObserved()
 	channels := newProxyChannels(t, "session")
 	channels.logger = logger
 	done := channels.serve(t)
@@ -667,10 +658,10 @@ func TestChannelPair_SessionShellRecording(t *testing.T) {
 
 	// The recording goes to the session category, carrying the connection's ssh fields and only
 	// the channel's ID.
-	require.NotNil(t, state.logger)
-	state.logger.Info("recording probe")
+	require.NotZero(t, state.logger)
+	state.logger.LogSegment()
 
-	sshField := observedSSHField(t, logs, "recording probe")
+	sshField := observedSSHField(t, logs, "")
 	assert.Equal(t, testSSHContext.sessionID, sshField["session_id"])
 
 	channelField, isMap := sshField["channel"].(map[string]any)
@@ -868,7 +859,7 @@ func newProxyChannels(t *testing.T, channelType string) *proxyChannels {
 		go ssh.DiscardRequests(end.requests)
 	}
 
-	channels := &proxyChannels{channelType: channelType, recorder: &fakeRecorder{}, logger: newTestLogger(t)}
+	channels := &proxyChannels{channelType: channelType, recorder: &fakeRecorder{}, logger: logging.NewNop()}
 	channels.source, channels.proxySource = openChannel(t, sourceConn, proxySourceConn, channelType, nil)
 	channels.proxyTarget, channels.target = openChannel(t, proxyTargetConn, targetConn, channelType, nil)
 
@@ -1060,7 +1051,7 @@ type fakeRecorder struct {
 	outputPanic any
 	resizePanic any
 
-	logger  *zap.Logger
+	logger  logging.SessionLogger
 	header  *sessionrecorder.AsciicastHeader
 	output  bytes.Buffer
 	resizes []sessionrecorder.ResizeMsg
@@ -1123,7 +1114,7 @@ func (r *fakeRecorder) Stop() {
 // recorderState is a point-in-time copy of everything a fakeRecorder observed; its zero value
 // means the recorder was never touched.
 type recorderState struct {
-	logger  *zap.Logger
+	logger  logging.SessionLogger
 	header  *sessionrecorder.AsciicastHeader
 	output  string
 	resizes []sessionrecorder.ResizeMsg
@@ -1148,7 +1139,7 @@ type fakeRecorderFactory struct {
 	recorder *fakeRecorder
 }
 
-func (f *fakeRecorderFactory) newRecorder(logger *zap.Logger) sessionrecorder.Recorder {
+func (f *fakeRecorderFactory) newRecorder(logger logging.SessionLogger) sessionrecorder.Recorder {
 	f.recorder.mu.Lock()
 	defer f.recorder.mu.Unlock()
 
