@@ -406,6 +406,7 @@ func newTLSTestServer(t *testing.T, cert tls.Certificate) *httptest.Server {
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
+	server.EnableHTTP2 = true
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
 	server.StartTLS()
 	t.Cleanup(server.Close)
@@ -463,6 +464,94 @@ func TestCreateUpstreamRoundTripper(t *testing.T) {
 
 		assert.ErrorIs(t, err, errUnsupportedTLSMode)
 	})
+}
+
+func TestCreateUpstreamRoundTripper_H2C(t *testing.T) {
+	cert, err := tls.X509KeyPair(data.ProxyCert, data.ProxyKey)
+	require.NoError(t, err)
+
+	tlsServer := newTLSTestServer(t, cert)
+
+	plaintextServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	plaintextServer.Config.Protocols = new(http.Protocols)
+	plaintextServer.Config.Protocols.SetHTTP1(true)
+	plaintextServer.Config.Protocols.SetUnencryptedHTTP2(true)
+	plaintextServer.Start()
+	t.Cleanup(plaintextServer.Close)
+
+	roundTripper := createUpstreamRoundTripper(x509.NewCertPool())
+
+	tests := []struct {
+		name                 string
+		downstreamProtoMajor int
+		downstreamTLS        bool
+		upstreamTLSMode      token.TLSClientMode
+		upstreamURL          string
+		wantUpstreamProto    string
+	}{
+		{
+			name:                 "HTTP/1.1 to a plaintext upstream keeps HTTP/1.1",
+			downstreamProtoMajor: 1,
+			downstreamTLS:        false,
+			upstreamTLSMode:      token.TLSClientModeNone,
+			upstreamURL:          plaintextServer.URL,
+			wantUpstreamProto:    "HTTP/1.1",
+		},
+		{
+			name:                 "h2c to a plaintext upstream uses h2c",
+			downstreamProtoMajor: 2,
+			downstreamTLS:        false,
+			upstreamTLSMode:      token.TLSClientModeNone,
+			upstreamURL:          plaintextServer.URL,
+			wantUpstreamProto:    "HTTP/2.0",
+		},
+		{
+			name:                 "HTTP/2 over TLS to a plaintext upstream uses HTTP/1.1",
+			downstreamProtoMajor: 2,
+			downstreamTLS:        true,
+			upstreamTLSMode:      token.TLSClientModeNone,
+			upstreamURL:          plaintextServer.URL,
+			wantUpstreamProto:    "HTTP/1.1",
+		},
+		{
+			name:                 "h2c to a TLS upstream uses HTTP/2 over TLS",
+			downstreamProtoMajor: 2,
+			downstreamTLS:        false,
+			upstreamTLSMode:      token.TLSClientModeInsecure,
+			upstreamURL:          tlsServer.URL,
+			wantUpstreamProto:    "HTTP/2.0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			connMetrics := frontend.CreateProxyConnMetrics(prometheus.NewRegistry())
+			conn := frontend.NewProxyConn(nil, nil, nil, logging.NewNop(), connMetrics)
+			conn.Claims = &token.GATClaims{
+				Resource: token.Resource{
+					GatewayMetadata: token.GatewayMetadata{Upstream: token.Upstream{TLSMode: tt.upstreamTLSMode}},
+				},
+			}
+
+			ctx := context.WithValue(t.Context(), httpproxy.ConnContextKey{}, conn)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, tt.upstreamURL, nil)
+			require.NoError(t, err)
+
+			req.ProtoMajor = tt.downstreamProtoMajor
+			if tt.downstreamTLS {
+				req.TLS = &tls.ConnectionState{}
+			}
+
+			resp, err := roundTripper.RoundTrip(req)
+			require.NoError(t, err)
+
+			_ = resp.Body.Close()
+
+			assert.Equal(t, tt.wantUpstreamProto, resp.Proto)
+		})
+	}
 }
 
 func TestCreateTransport(t *testing.T) {

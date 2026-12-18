@@ -51,7 +51,15 @@ func NewProxy(cfg Config) *Proxy {
 
 	errorLog, _ := zap.NewStdLogAt(cfg.Logger.System, zapcore.ErrorLevel)
 
+	// A plaintext connection that opens with the HTTP/2 client preface is served as HTTP/2 (prior
+	// knowledge).
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
+	protocols.SetUnencryptedHTTP2(true)
+
 	httpServer := &http.Server{
+		Protocols: protocols,
 		// G112 - Protect against Slowloris attack
 		ReadHeaderTimeout: 5 * time.Second,
 		// Long enough that the client usually closes an idle connection first, since a new connection

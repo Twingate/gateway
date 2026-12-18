@@ -170,6 +170,42 @@ func TestProxy_ForwardRequest_HTTP2(t *testing.T) {
 	assert.Empty(t, tlsConfig.NextProtos, "the connection's TLS config is not modified")
 }
 
+func TestProxy_ForwardRequest_H2C(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	proxy := NewProxy(Config{
+		Metrics:      metrics.RegisterHTTPMetrics(prometheus.NewRegistry()),
+		ResourceType: metrics.ResourceTypeWebApp,
+		Handler:      handler,
+		Logger:       logging.NewNop(),
+	})
+
+	go func() {
+		_ = proxy.Start(&mockConnListener{Listener: listener, claims: plaintextClaims, logger: logging.NewNop()})
+	}()
+
+	defer func() {
+		_ = proxy.Shutdown(context.Background())
+	}()
+
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+
+	client := &http.Client{Transport: &http.Transport{Protocols: protocols}}
+
+	resp, err := client.Get("http://" + listener.Addr().String() + "/test")
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "HTTP/2.0", resp.Proto)
+}
+
 func TestProxy_AuditRedirectedRequest(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
