@@ -484,44 +484,44 @@ func TestCreateUpstreamRoundTripper_H2C(t *testing.T) {
 	roundTripper := createUpstreamRoundTripper(x509.NewCertPool())
 
 	tests := []struct {
-		name       string
-		mode       token.TLSClientMode
-		serverURL  string
-		protoMajor int
-		tls        bool
-		wantProto  string
+		name                 string
+		downstreamProtoMajor int
+		downstreamTLS        bool
+		upstreamTLSMode      token.TLSClientMode
+		upstreamURL          string
+		wantUpstreamProto    string
 	}{
 		{
-			name:       "HTTP/1.1 to a plaintext upstream keeps HTTP/1.1",
-			mode:       token.TLSClientModeNone,
-			serverURL:  plaintextServer.URL,
-			protoMajor: 1,
-			tls:        false,
-			wantProto:  "HTTP/1.1",
+			name:                 "HTTP/1.1 to a plaintext upstream keeps HTTP/1.1",
+			downstreamProtoMajor: 1,
+			downstreamTLS:        false,
+			upstreamTLSMode:      token.TLSClientModeNone,
+			upstreamURL:          plaintextServer.URL,
+			wantUpstreamProto:    "HTTP/1.1",
 		},
 		{
-			name:       "h2c to a plaintext upstream uses h2c",
-			mode:       token.TLSClientModeNone,
-			serverURL:  plaintextServer.URL,
-			protoMajor: 2,
-			tls:        false,
-			wantProto:  "HTTP/2.0",
+			name:                 "h2c to a plaintext upstream uses h2c",
+			downstreamProtoMajor: 2,
+			downstreamTLS:        false,
+			upstreamTLSMode:      token.TLSClientModeNone,
+			upstreamURL:          plaintextServer.URL,
+			wantUpstreamProto:    "HTTP/2.0",
 		},
 		{
-			name:       "HTTP/2 over TLS to a plaintext upstream uses HTTP/1.1",
-			mode:       token.TLSClientModeNone,
-			serverURL:  plaintextServer.URL,
-			protoMajor: 2,
-			tls:        true,
-			wantProto:  "HTTP/1.1",
+			name:                 "HTTP/2 over TLS to a plaintext upstream uses HTTP/1.1",
+			downstreamProtoMajor: 2,
+			downstreamTLS:        true,
+			upstreamTLSMode:      token.TLSClientModeNone,
+			upstreamURL:          plaintextServer.URL,
+			wantUpstreamProto:    "HTTP/1.1",
 		},
 		{
-			name:       "h2c to a TLS upstream uses HTTP/2 over TLS",
-			mode:       token.TLSClientModeInsecure,
-			serverURL:  tlsServer.URL,
-			protoMajor: 2,
-			tls:        false,
-			wantProto:  "HTTP/2.0",
+			name:                 "h2c to a TLS upstream uses HTTP/2 over TLS",
+			downstreamProtoMajor: 2,
+			downstreamTLS:        false,
+			upstreamTLSMode:      token.TLSClientModeInsecure,
+			upstreamURL:          tlsServer.URL,
+			wantUpstreamProto:    "HTTP/2.0",
 		},
 	}
 
@@ -531,16 +531,16 @@ func TestCreateUpstreamRoundTripper_H2C(t *testing.T) {
 			conn := frontend.NewProxyConn(nil, nil, nil, logging.NewNop(), connMetrics)
 			conn.Claims = &token.GATClaims{
 				Resource: token.Resource{
-					GatewayMetadata: token.GatewayMetadata{Upstream: token.Upstream{TLSMode: tt.mode}},
+					GatewayMetadata: token.GatewayMetadata{Upstream: token.Upstream{TLSMode: tt.upstreamTLSMode}},
 				},
 			}
 
 			ctx := context.WithValue(t.Context(), httpproxy.ConnContextKey{}, conn)
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, tt.serverURL, nil)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, tt.upstreamURL, nil)
 			require.NoError(t, err)
 
-			req.ProtoMajor = tt.protoMajor
-			if tt.tls {
+			req.ProtoMajor = tt.downstreamProtoMajor
+			if tt.downstreamTLS {
 				req.TLS = &tls.ConnectionState{}
 			}
 
@@ -549,7 +549,7 @@ func TestCreateUpstreamRoundTripper_H2C(t *testing.T) {
 
 			_ = resp.Body.Close()
 
-			assert.Equal(t, tt.wantProto, resp.Proto)
+			assert.Equal(t, tt.wantUpstreamProto, resp.Proto)
 		})
 	}
 }
