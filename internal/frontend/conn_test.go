@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -240,9 +239,11 @@ func TestProxyConn_Authenticate_BadRequest(t *testing.T) {
 	defer proxyConn.Close()
 
 	// Perform connection auth logic
-	if err := proxyConn.Authenticate(); err != nil {
-		assert.ErrorContains(t, err, "malformed HTTP request \"invalid-request\"")
-	}
+	require.EqualError(
+		t,
+		proxyConn.Authenticate(),
+		"failed to parse HTTP request: malformed HTTP request \"invalid-request\"",
+	)
 
 	<-done
 }
@@ -325,7 +326,7 @@ func TestProxyConn_Authenticate_HealthCheck(t *testing.T) {
 	defer proxyConn.Close()
 
 	// Perform connection auth logic
-	assert.ErrorIs(t, proxyConn.Authenticate(), io.EOF)
+	assert.ErrorIs(t, proxyConn.Authenticate(), errHealthCheck)
 
 	<-done
 }
@@ -489,23 +490,21 @@ func TestProxyConn_Authenticate_FailedValidation(t *testing.T) {
 
 	// Create the ProxyConn from the accepted connection
 	metrics := CreateProxyConnMetrics(prometheus.NewRegistry())
-	core, logs := observer.New(zap.InfoLevel)
-	logger := logging.NewNop()
-	logger.System = zap.New(core)
 
 	proxyConn := &ProxyConn{
 		Conn:             conn,
 		TLSConfig:        serverTLSConfig,
 		ConnectValidator: mockValidator,
-		logger:           logger,
+		logger:           logging.NewNop(),
 		tracker:          NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
 	}
 	defer proxyConn.Close()
 
 	// Perform connection auth logic
-	require.ErrorIs(t, proxyConn.Authenticate(), errValidation)
+	err = proxyConn.Authenticate()
+	require.ErrorIs(t, err, errValidation)
+	require.ErrorContains(t, err, "failed to validate CONNECT request: ")
 	assert.Nil(t, proxyConn.Claims)
-	assert.Equal(t, 1, logs.FilterMessage("failed to serve request").Len())
 
 	<-done
 }

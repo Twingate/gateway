@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -29,6 +28,8 @@ const (
 )
 
 const defaultTimeout = 10 * time.Second
+
+var errHealthCheck = errors.New("connection is a health check")
 
 func httpResponseString(httpCode int) string {
 	return fmt.Sprintf("HTTP/1.1 %d %s\r\n\r\n", httpCode, http.StatusText(httpCode))
@@ -128,6 +129,7 @@ func (p *ProxyConn) GetLogger() logging.Logger {
 }
 
 // Authenticate sets up TLS and processes the CONNECT message for authentication.
+// It returns errHealthCheck after responding to a health check request.
 func (p *ProxyConn) Authenticate() error {
 	_ = p.SetDeadline(time.Now().Add(defaultTimeout))
 
@@ -139,9 +141,7 @@ func (p *ProxyConn) Authenticate() error {
 	tlsConnectConn := tls.Server(p.Conn, p.TLSConfig)
 
 	if err := tlsConnectConn.Handshake(); err != nil {
-		p.logger.System.Error("failed to perform TLS handshake", zap.Error(err))
-
-		return err
+		return fmt.Errorf("failed to perform TLS handshake: %w", err)
 	}
 
 	// Replace the underlying connection with the downstream proxy TLS connection
@@ -152,15 +152,13 @@ func (p *ProxyConn) Authenticate() error {
 
 	req, err := http.ReadRequest(bufReader)
 	if err != nil {
-		p.logger.System.Error("failed to parse HTTP request", zap.Error(err))
+		err = fmt.Errorf("failed to parse HTTP request: %w", err)
 
 		responseStr := "HTTP/1.1 400 Bad Request\r\n\r\n"
 
 		_, writeErr := tlsConnectConn.Write([]byte(responseStr))
 		if writeErr != nil {
-			p.logger.System.Error("failed to write response", zap.Error(writeErr))
-
-			return writeErr
+			return errors.Join(err, fmt.Errorf("failed to write response: %w", writeErr))
 		}
 
 		return err
@@ -174,12 +172,10 @@ func (p *ProxyConn) Authenticate() error {
 
 		_, writeErr := tlsConnectConn.Write([]byte(responseStr))
 		if writeErr != nil {
-			p.logger.System.Error("failed to write response", zap.Error(writeErr))
-
-			return writeErr
+			return fmt.Errorf("failed to write health check response: %w", writeErr)
 		}
 
-		return io.EOF
+		return errHealthCheck
 	}
 
 	p.tracker.ConnCategory = ConnCategoryProxy
@@ -187,9 +183,7 @@ func (p *ProxyConn) Authenticate() error {
 	// get the keying material for the TLS session
 	ekm, err := ExportKeyingMaterial(tlsConnectConn)
 	if err != nil {
-		p.logger.System.Error("failed to get keying material", zap.Error(err))
-
-		return err
+		return fmt.Errorf("failed to get keying material: %w", err)
 	}
 
 	// Parse and validate HTTP request, expecting CONNECT with
@@ -198,11 +192,11 @@ func (p *ProxyConn) Authenticate() error {
 
 	connectInfo, err := p.ConnectValidator.ParseConnect(req, ekm)
 	if err != nil {
+		err = fmt.Errorf("failed to validate CONNECT request: %w", err)
+
 		if httpErr, ok := errors.AsType[*HTTPError](err); ok {
 			httpCode = httpErr.Code
 		} else {
-			p.logger.System.Error("failed to parse CONNECT:", zap.Error(err))
-
 			httpCode = http.StatusBadRequest
 		}
 	}
@@ -217,14 +211,10 @@ func (p *ProxyConn) Authenticate() error {
 
 	_, writeErr := tlsConnectConn.Write([]byte(response))
 	if writeErr != nil {
-		p.logger.System.Error("failed to write response", zap.Error(writeErr))
-
-		return writeErr
+		return errors.Join(err, fmt.Errorf("failed to write CONNECT response: %w", writeErr))
 	}
 
 	if err != nil {
-		p.logger.System.Error("failed to serve request", zap.Error(err))
-
 		return err
 	}
 
