@@ -282,7 +282,7 @@ func AssertLogsForPostgreSQLSession(
 		assert.Equal(t, expectedUser, fields["user"])
 		assert.ElementsMatch(
 			t,
-			[]string{"conn_id", "user", "device", "resource", "postgresql"},
+			[]string{"conn_id", "requested_address", "user", "device", "resource", "postgresql"},
 			slices.Collect(maps.Keys(fields)),
 		)
 

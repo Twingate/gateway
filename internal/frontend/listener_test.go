@@ -127,7 +127,7 @@ func createClaims(t *testing.T, resourceType token.ResourceType) *token.GATClaim
 			Username: "user@acme.com",
 			Groups:   []string{"Everyone", "Engineering"},
 		},
-		Resource: token.Resource{ID: "resource-1", Type: resourceType, Address: "https://api.acme.com"},
+		Resource: token.Resource{ID: "resource-1", Type: resourceType, Address: "resource.corp.internal"},
 	}
 }
 

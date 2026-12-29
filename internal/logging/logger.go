@@ -166,19 +166,30 @@ func NewObserved() (Logger, *observer.ObservedLogs) {
 }
 
 // WithConn adds the connection fields to every logger.
-func (l Logger) WithConn(connID string, claims *token.GATClaims) Logger {
+func (l Logger) WithConn(
+	connID, rawAddress, requestedHost string,
+	requestedPort int,
+	claims *token.GATClaims,
+) Logger {
 	connIDField := zap.String("conn_id", connID)
+	hostField := zap.String("host", requestedHost)
+	portField := zap.Int("port", requestedPort)
 	resourceField := zap.Object("resource", claims.Resource)
-	identityFields := []zap.Field{
+	auditFields := []zap.Field{
 		connIDField,
+		zap.Dict("requested_address", hostField, portField),
 		zap.Object("user", claims.User),
 		zap.Object("device", claims.Device),
 		resourceField,
 	}
 
-	l.System = l.System.With(connIDField, resourceField)
-	l.Audit = l.Audit.With(identityFields...)
-	l.Session = l.Session.With(identityFields...)
+	l.System = l.System.With(
+		connIDField,
+		zap.Dict("requested_address", zap.String("raw", rawAddress), hostField, portField),
+		resourceField,
+	)
+	l.Audit = l.Audit.With(auditFields...)
+	l.Session = l.Session.With(auditFields...)
 
 	return l
 }

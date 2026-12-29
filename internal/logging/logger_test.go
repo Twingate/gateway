@@ -96,7 +96,7 @@ func TestNew_EncodedLines(t *testing.T) {
 	logger.Audit.logger = logger.Audit.logger.WithOptions(clock)
 	logger.Session.logger = logger.Session.logger.WithOptions(clock)
 
-	logger = logger.WithConn("conn-1", &token.GATClaims{
+	logger = logger.WithConn("conn-1", "ssh.internal:22", "ssh.internal", 22, &token.GATClaims{
 		User:     token.User{ID: "user-1", Username: "alex@acme.int", Groups: []string{"Engineering"}},
 		Device:   token.Device{ID: "device-1"},
 		Resource: token.Resource{ID: "resource-1", Type: token.ResourceTypeSSH, Address: "ssh.acme.int"},
@@ -128,29 +128,32 @@ func TestNew_EncodedLines(t *testing.T) {
 
 	assert.Equal(t, []map[string]any{
 		{
-			"ts":        ts,
-			"levelname": "info",
-			"logger":    "system",
-			"message":   "started",
-			"version":   version.Version,
-			"conn_id":   "conn-1",
-			"resource":  resource,
+			"ts":                ts,
+			"levelname":         "info",
+			"logger":            "system",
+			"message":           "started",
+			"version":           version.Version,
+			"conn_id":           "conn-1",
+			"requested_address": map[string]any{"raw": "ssh.internal:22", "host": "ssh.internal", "port": float64(22)},
+			"resource":          resource,
 		},
 		{
-			"ts":       ts,
-			"category": "audit",
-			"event":    "ssh.connect",
-			"version":  "1",
-			"conn_id":  "conn-1",
-			"user":     user,
-			"device":   device,
-			"resource": resource,
+			"ts":                ts,
+			"category":          "audit",
+			"event":             "ssh.connect",
+			"version":           "1",
+			"conn_id":           "conn-1",
+			"requested_address": map[string]any{"host": "ssh.internal", "port": float64(22)},
+			"user":              user,
+			"device":            device,
+			"resource":          resource,
 		},
 		{
 			"ts":                     ts,
 			"category":               "session_recording",
 			"version":                "1",
 			"conn_id":                "conn-1",
+			"requested_address":      map[string]any{"host": "ssh.internal", "port": float64(22)},
 			"user":                   user,
 			"device":                 device,
 			"resource":               resource,

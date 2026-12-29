@@ -90,12 +90,13 @@ func TestAuditMiddleware(t *testing.T) {
 		maps.Copy(httpObject, httpFields)
 
 		line := map[string]any{
-			"category": category,
-			"conn_id":  "conn-id-1",
-			"user":     user,
-			"device":   device,
-			"resource": resource,
-			"http":     httpObject,
+			"category":          category,
+			"conn_id":           "conn-id-1",
+			"requested_address": map[string]any{"host": "app.internal", "port": float64(443)},
+			"user":              user,
+			"device":            device,
+			"resource":          resource,
+			"http":              httpObject,
 		}
 		maps.Copy(line, fields)
 
@@ -335,7 +336,13 @@ func TestAuditMiddleware(t *testing.T) {
 				},
 			}
 			connMetrics := frontend.CreateProxyConnMetrics(prometheus.NewRegistry())
-			conn := frontend.NewProxyConn(nil, nil, nil, logger.WithConn("conn-id-1", claims), connMetrics)
+			conn := frontend.NewProxyConn(
+				nil,
+				nil,
+				nil,
+				logger.WithConn("conn-id-1", "app.internal:443", "app.internal", 443, claims),
+				connMetrics,
+			)
 			conn.ID = "conn-id-1"
 			conn.Claims = claims
 			ctx := context.WithValue(t.Context(), ConnContextKey{}, conn)

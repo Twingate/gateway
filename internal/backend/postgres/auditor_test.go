@@ -72,7 +72,10 @@ func TestAuditor_PostgreSQLFields(t *testing.T) {
 	require.NoError(t, err)
 
 	claims := &token.GATClaims{Resource: token.Resource{ID: "resource-1", Address: "postgres.acme.int"}}
-	audit := newAuditor(logger.WithConn("test-conn-id", claims).Audit, sessionFields)
+	audit := newAuditor(
+		logger.WithConn("test-conn-id", "postgres.internal:5432", "postgres.internal", 5432, claims).Audit,
+		sessionFields,
+	)
 
 	audit.onDownstreamMessage(&pgproto3.Query{String: "SELECT 1"})
 	require.NoError(t, logger.Close())
@@ -87,13 +90,14 @@ func TestAuditor_PostgreSQLFields(t *testing.T) {
 	delete(got, "ts")
 
 	assert.Equal(t, map[string]any{
-		"category": "audit",
-		"event":    "pg.query",
-		"version":  "1",
-		"conn_id":  "test-conn-id",
-		"user":     map[string]any{"id": "", "username": "", "groups": []any{}},
-		"device":   map[string]any{"id": ""},
-		"resource": map[string]any{"id": "resource-1", "type": "", "address": "postgres.acme.int"},
+		"category":          "audit",
+		"event":             "pg.query",
+		"version":           "1",
+		"conn_id":           "test-conn-id",
+		"requested_address": map[string]any{"host": "postgres.internal", "port": float64(5432)},
+		"user":              map[string]any{"id": "", "username": "", "groups": []any{}},
+		"device":            map[string]any{"id": ""},
+		"resource":          map[string]any{"id": "resource-1", "type": "", "address": "postgres.acme.int"},
 		"postgresql": map[string]any{
 			"user":       testDatabaseUser,
 			"database":   testDatabaseUser,

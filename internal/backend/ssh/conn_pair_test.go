@@ -218,7 +218,7 @@ func TestConnPair_ChannelAuditLine(t *testing.T) {
 	claims := &token.GATClaims{
 		Resource: token.Resource{ID: "resource-1", Type: token.ResourceTypeSSH, Address: "ssh.acme.int"},
 	}
-	logger = logger.WithConn("test-conn-id", claims)
+	logger = logger.WithConn("test-conn-id", "ssh.internal:22", "ssh.internal", 22, claims)
 
 	conns := newProxyConnsWithLogger(t, logger)
 	done := conns.serve(t)
@@ -259,13 +259,14 @@ func TestConnPair_ChannelAuditLine(t *testing.T) {
 	delete(channelField, "id")
 
 	assert.Equal(t, map[string]any{
-		"category": "audit",
-		"event":    "ssh.channel",
-		"version":  "1",
-		"conn_id":  "test-conn-id",
-		"user":     map[string]any{"id": "", "username": "", "groups": []any{}},
-		"device":   map[string]any{"id": ""},
-		"resource": map[string]any{"id": "resource-1", "type": "SSH", "address": "ssh.acme.int"},
+		"category":          "audit",
+		"event":             "ssh.channel",
+		"version":           "1",
+		"conn_id":           "test-conn-id",
+		"requested_address": map[string]any{"host": "ssh.internal", "port": float64(22)},
+		"user":              map[string]any{"id": "", "username": "", "groups": []any{}},
+		"device":            map[string]any{"id": ""},
+		"resource":          map[string]any{"id": "resource-1", "type": "SSH", "address": "ssh.acme.int"},
 		"ssh": map[string]any{
 			"session_id":     "test-conn",
 			"client_version": "SSH-2.0-client",
