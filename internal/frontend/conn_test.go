@@ -128,6 +128,7 @@ var errValidation = &HTTPError{
 
 type mockValidator struct {
 	shouldFail bool
+	failClaims *token.GATClaims
 	ProxyAuth  string
 	TokenSig   string
 	ConnID     string
@@ -140,14 +141,14 @@ var claims = &token.GATClaims{
 		Username: "user@acme.com",
 		Groups:   []string{"Everyone", "Engineering"},
 	},
-	Resource: token.Resource{ID: "resource-1", Type: token.ResourceTypeKubernetes, Address: "https://api.acme.com"},
+	Resource: token.Resource{ID: "resource-1", Type: token.ResourceTypeKubernetes, Address: "k8s.corp.internal"},
 }
 
 func (m *mockValidator) ParseConnect(req *http.Request, _ []byte) (connectInfo Info, err error) {
 	if m.shouldFail {
 		return Info{
-			Claims: nil,
-			ConnID: "",
+			Claims: m.failClaims,
+			ConnID: req.Header.Get(ConnIDHeaderKey),
 		}, errValidation
 	}
 
@@ -155,7 +156,12 @@ func (m *mockValidator) ParseConnect(req *http.Request, _ []byte) (connectInfo I
 	m.TokenSig = req.Header.Get(AuthSignatureHeaderKey)
 	m.ConnID = req.Header.Get(ConnIDHeaderKey)
 
-	return Info{Claims: claims, ConnID: m.ConnID}, nil
+	return Info{
+		RequestedHost: req.URL.Hostname(),
+		RequestedPort: 443,
+		Claims:        claims,
+		ConnID:        m.ConnID,
+	}, nil
 }
 
 func startMockListener(t *testing.T) (net.Listener, string) {
@@ -163,6 +169,7 @@ func startMockListener(t *testing.T) (net.Listener, string) {
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
 
 	addr := listener.Addr().String()
 
@@ -417,6 +424,11 @@ func TestProxyConn_Authenticate_ValidConnectRequest(t *testing.T) {
 	authenticated := logs.FilterMessage("Authenticated connection").All()
 	require.Len(t, authenticated, 1)
 	assert.Contains(t, authenticated[0].ContextMap(), "conn_id")
+	assert.Equal(
+		t,
+		map[string]any{"raw": "example.com:443", "host": "example.com", "port": int64(443)},
+		authenticated[0].ContextMap()["requested_address"],
+	)
 	assert.Contains(t, authenticated[0].ContextMap(), "resource")
 	assert.NotContains(t, authenticated[0].ContextMap(), "user")
 
@@ -424,90 +436,135 @@ func TestProxyConn_Authenticate_ValidConnectRequest(t *testing.T) {
 }
 
 func TestProxyConn_Authenticate_FailedValidation(t *testing.T) {
-	listener, addr := startMockListener(t)
+	resource := map[string]any{"id": "resource-1", "type": "KUBERNETES", "address": "k8s.corp.internal"}
 
-	// Client TLS config
-	caCertPool := x509.NewCertPool()
-	caCertPool.AppendCertsFromPEM(data.ProxyCert)
-	clientTLSConfig := &tls.Config{
-		ServerName: "127.0.0.1",
-		RootCAs:    caCertPool,
-		MinVersion: tls.VersionTLS13,
+	tests := []struct {
+		name        string
+		requestLine string
+		claims      *token.GATClaims
+		wantFields  map[string]any
+	}{
+		{
+			name:        "without claims",
+			requestLine: "CONNECT example.com:443",
+			wantFields: map[string]any{
+				"conn_id":           "conn-id-1",
+				"requested_address": map[string]any{"raw": "example.com:443"},
+				"error":             errValidation.Error(),
+			},
+		},
+		{
+			name:        "malformed target with claims",
+			requestLine: "CONNECT example.com",
+			claims:      claims,
+			wantFields: map[string]any{
+				"conn_id":           "conn-id-1",
+				"requested_address": map[string]any{"raw": "example.com"},
+				"resource":          resource,
+				"error":             errValidation.Error(),
+			},
+		},
+		{
+			name:        "non-CONNECT method",
+			requestLine: "GET /?token=secret",
+			wantFields: map[string]any{
+				"conn_id": "conn-id-1",
+				"error":   errValidation.Error(),
+			},
+		},
 	}
 
-	done := make(chan struct{})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			listener, addr := startMockListener(t)
 
-	// Downstream Client logic on separate goroutine
-	go func() {
-		// Open TCP connection to the mock listener
-		conn, err := net.Dial("tcp", addr)
-		assert.NoError(t, err)
+			// Client TLS config
+			caCertPool := x509.NewCertPool()
+			caCertPool.AppendCertsFromPEM(data.ProxyCert)
+			clientTLSConfig := &tls.Config{
+				ServerName: "127.0.0.1",
+				RootCAs:    caCertPool,
+				MinVersion: tls.VersionTLS13,
+			}
 
-		defer conn.Close()
+			done := make(chan struct{})
 
-		// Establish TLS (as downstream proxy)
-		proxyTLSConn := tls.Client(conn, clientTLSConfig)
-		if err := proxyTLSConn.Handshake(); err != nil {
-			done <- struct{}{}
+			// Downstream Client logic on separate goroutine
+			go func() {
+				defer close(done)
 
-			return
-		}
+				// Open TCP connection to the mock listener
+				conn, err := net.Dial("tcp", addr)
+				assert.NoError(t, err)
 
-		// Send an invalid CONNECT request
-		_, err = fmt.Fprintf(
-			proxyTLSConn,
-			"CONNECT example.com:443 HTTP/1.1\r\n%s: bad_token\r\n%s: auth_sig\r\n%s: conn-id-1\r\n\r\n",
-			AuthHeaderKey,
-			AuthSignatureHeaderKey,
-			ConnIDHeaderKey,
-		)
-		assert.NoError(t, err)
+				defer conn.Close()
 
-		resp, err := bufio.NewReader(proxyTLSConn).ReadString('\n')
-		assert.NoError(t, err)
-		assert.Equal(t, "HTTP/1.1 407 Proxy Authentication Required\r\n", resp)
+				// Establish TLS (as downstream proxy)
+				proxyTLSConn := tls.Client(conn, clientTLSConfig)
+				if err := proxyTLSConn.Handshake(); err != nil {
+					return
+				}
 
-		done <- struct{}{}
-	}()
+				// Send an invalid CONNECT request
+				_, err = fmt.Fprintf(
+					proxyTLSConn,
+					"%s HTTP/1.1\r\n%s: bad_token\r\n%s: auth_sig\r\n%s: conn-id-1\r\n\r\n",
+					tt.requestLine,
+					AuthHeaderKey,
+					AuthSignatureHeaderKey,
+					ConnIDHeaderKey,
+				)
+				assert.NoError(t, err)
 
-	// Accept the incoming connection from the downstream client
-	conn, _ := listener.Accept()
+				resp, err := bufio.NewReader(proxyTLSConn).ReadString('\n')
+				assert.NoError(t, err)
+				assert.Equal(t, "HTTP/1.1 407 Proxy Authentication Required\r\n", resp)
+			}()
 
-	// Server TLS config
-	serverCert, err := tls.X509KeyPair(data.ProxyCert, data.ProxyKey)
-	require.NoError(t, err)
+			// Accept the incoming connection from the downstream client
+			conn, _ := listener.Accept()
 
-	serverTLSConfig := &tls.Config{
-		Certificates: []tls.Certificate{serverCert},
-		MinVersion:   tls.VersionTLS13,
+			// Server TLS config
+			serverCert, err := tls.X509KeyPair(data.ProxyCert, data.ProxyKey)
+			require.NoError(t, err)
+
+			serverTLSConfig := &tls.Config{
+				Certificates: []tls.Certificate{serverCert},
+				MinVersion:   tls.VersionTLS13,
+			}
+
+			// Mock CONNECT validator
+			mockValidator := &mockValidator{
+				shouldFail: true,
+				failClaims: tt.claims,
+			}
+
+			// Create the ProxyConn from the accepted connection
+			metrics := CreateProxyConnMetrics(prometheus.NewRegistry())
+			core, logs := observer.New(zap.InfoLevel)
+			logger := logging.NewNop()
+			logger.System = zap.New(core)
+
+			proxyConn := &ProxyConn{
+				Conn:             conn,
+				TLSConfig:        serverTLSConfig,
+				ConnectValidator: mockValidator,
+				logger:           logger,
+				tracker:          NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
+			}
+			defer proxyConn.Close()
+
+			// Perform connection auth logic
+			require.ErrorIs(t, proxyConn.Authenticate(), errValidation)
+			assert.Nil(t, proxyConn.Claims)
+
+			failed := logs.FilterMessage("failed to serve request").All()
+			require.Len(t, failed, 1)
+			assert.Equal(t, tt.wantFields, failed[0].ContextMap())
+
+			<-done
+		})
 	}
-
-	// Mock CONNECT validator
-	mockValidator := &mockValidator{
-		shouldFail: true,
-	}
-
-	// Create the ProxyConn from the accepted connection
-	metrics := CreateProxyConnMetrics(prometheus.NewRegistry())
-	core, logs := observer.New(zap.InfoLevel)
-	logger := logging.NewNop()
-	logger.System = zap.New(core)
-
-	proxyConn := &ProxyConn{
-		Conn:             conn,
-		TLSConfig:        serverTLSConfig,
-		ConnectValidator: mockValidator,
-		logger:           logger,
-		tracker:          NewProxyConnMetricsTracker(ConnCategoryUnknown, metrics),
-	}
-	defer proxyConn.Close()
-
-	// Perform connection auth logic
-	require.ErrorIs(t, proxyConn.Authenticate(), errValidation)
-	assert.Nil(t, proxyConn.Claims)
-	assert.Equal(t, 1, logs.FilterMessage("failed to serve request").Len())
-
-	<-done
 }
 
 func TestIsHealthCheckRequest(t *testing.T) {

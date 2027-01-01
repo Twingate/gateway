@@ -207,10 +207,16 @@ func (p *ProxyConn) Authenticate() error {
 		}
 	}
 
-	if connectInfo.Claims != nil {
-		p.logger = p.logger.WithConn(connectInfo.ConnID, connectInfo.Claims)
+	if err == nil {
+		p.logger = p.logger.WithConn(
+			connectInfo.ConnID,
+			req.RequestURI,
+			connectInfo.RequestedHost,
+			connectInfo.RequestedPort,
+			connectInfo.Claims,
+		)
 	} else {
-		p.logger.System = p.logger.System.With(zap.String("conn_id", connectInfo.ConnID))
+		p.logger.System = p.logger.System.With(failedConnFields(req, connectInfo)...)
 	}
 
 	response := httpResponseString(httpCode)
@@ -255,4 +261,19 @@ func ExportKeyingMaterial(conn *tls.Conn) ([]byte, error) {
 
 func isHealthCheckRequest(r *http.Request) bool {
 	return r.Method == http.MethodGet && r.URL.Path == healthCheckPath
+}
+
+// failedConnFields returns the system log fields of a connection whose request was rejected.
+func failedConnFields(req *http.Request, connectInfo Info) []zap.Field {
+	fields := []zap.Field{zap.String("conn_id", connectInfo.ConnID)}
+
+	if req.Method == http.MethodConnect {
+		fields = append(fields, zap.Dict("requested_address", zap.String("raw", req.RequestURI)))
+	}
+
+	if connectInfo.Claims != nil {
+		fields = append(fields, zap.Object("resource", connectInfo.Claims.Resource))
+	}
+
+	return fields
 }

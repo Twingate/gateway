@@ -27,6 +27,7 @@ const ConnIDHeaderKey string = "X-Connection-Id"
 
 type Info struct {
 	RequestedHost string
+	RequestedPort int
 	UpstreamHost  string
 	Claims        *token.GATClaims
 	ConnID        string
@@ -129,8 +130,16 @@ func (v *MessageValidator) ParseConnect(req *http.Request, ekm []byte) (connectI
 		}
 	}
 
+	requestedHost, requestedPort, httpErr := parseTarget(req.RequestURI)
+	if httpErr != nil {
+		return Info{
+			Claims: gatClaims,
+			ConnID: connID,
+		}, httpErr
+	}
+
 	// verify the CONNECT target against the GAT token and resolve the upstream host
-	requestedHost, upstreamHost, httpErr := resolveUpstream(req.RequestURI, gatClaims.Resource)
+	upstreamHost, httpErr := resolveUpstream(requestedHost, requestedPort, gatClaims.Resource)
 	if httpErr != nil {
 		return Info{
 			Claims: gatClaims,
@@ -140,6 +149,7 @@ func (v *MessageValidator) ParseConnect(req *http.Request, ekm []byte) (connectI
 
 	return Info{
 		RequestedHost: requestedHost,
+		RequestedPort: requestedPort,
 		UpstreamHost:  upstreamHost,
 		Claims:        gatClaims,
 		ConnID:        connID,
@@ -147,21 +157,35 @@ func (v *MessageValidator) ParseConnect(req *http.Request, ekm []byte) (connectI
 	}, nil
 }
 
-// resolveUpstream verifies the CONNECT target against the GAT resource, returning the host the
-// client asked for and the host the Gateway forwards to.
-func resolveUpstream(target string, resource token.Resource) (requestedHost, upstreamHost string, _ *HTTPError) {
+// parseTarget returns the host and port of a CONNECT target.
+func parseTarget(target string) (string, int, *HTTPError) {
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
-		return "", "", &HTTPError{
+		return "", 0, &HTTPError{
 			Code:    http.StatusBadRequest,
 			Message: fmt.Sprintf("failed to parse CONNECT target: %v", err),
 			Err:     err,
 		}
 	}
 
+	portNumber, err := strconv.Atoi(port)
+	if err != nil {
+		return "", 0, &HTTPError{
+			Code:    http.StatusBadRequest,
+			Message: fmt.Sprintf("failed to parse CONNECT target port: %v", err),
+			Err:     err,
+		}
+	}
+
+	return host, portNumber, nil
+}
+
+// resolveUpstream verifies the host and port of a CONNECT target against the GAT resource, returning
+// the host the Gateway forwards to.
+func resolveUpstream(host string, port int, resource token.Resource) (string, *HTTPError) {
 	upstreamHost, ok := resource.ResolveUpstreamHost(host)
 	if !ok {
-		return "", "", &HTTPError{
+		return "", &HTTPError{
 			Code: http.StatusBadRequest,
 			Message: fmt.Sprintf(
 				"CONNECT host %s does not match resource address %s or aliases %v",
@@ -174,33 +198,24 @@ func resolveUpstream(target string, resource token.Resource) (requestedHost, ups
 	}
 
 	if !config.HostnameRegexp.MatchString(upstreamHost) {
-		return "", "", &HTTPError{
+		return "", &HTTPError{
 			Code:    http.StatusBadRequest,
 			Message: "CONNECT host resolves to an invalid host: " + upstreamHost,
 			Err:     nil,
 		}
 	}
 
-	requestedPort, err := strconv.Atoi(port)
-	if err != nil {
-		return "", "", &HTTPError{
-			Code:    http.StatusBadRequest,
-			Message: fmt.Sprintf("failed to parse CONNECT target port: %v", err),
-			Err:     err,
-		}
-	}
-
-	if downstreamPort := resource.GatewayMetadata.Downstream.Port; requestedPort != downstreamPort {
-		return "", "", &HTTPError{
+	if downstreamPort := resource.GatewayMetadata.Downstream.Port; port != downstreamPort {
+		return "", &HTTPError{
 			Code: http.StatusBadRequest,
 			Message: fmt.Sprintf(
 				"CONNECT port %d does not match token downstream port %d",
-				requestedPort,
+				port,
 				downstreamPort,
 			),
 			Err: nil,
 		}
 	}
 
-	return host, upstreamHost, nil
+	return upstreamHost, nil
 }

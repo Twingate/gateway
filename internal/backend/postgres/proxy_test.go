@@ -55,8 +55,13 @@ func newProxyConn(
 		},
 	}
 
-	proxyConn := frontend.NewProxyConn(conn, nil, nil, logger.WithConn("test-conn-id", claims),
-		frontend.CreateProxyConnMetrics(prometheus.NewRegistry()))
+	proxyConn := frontend.NewProxyConn(
+		conn,
+		nil,
+		nil,
+		logger.WithConn("test-conn-id", "postgres.internal:5432", "postgres.internal", 5432, claims),
+		frontend.CreateProxyConnMetrics(prometheus.NewRegistry()),
+	)
 	proxyConn.Claims = claims
 	proxyConn.UpstreamHost = upstreamHost
 	proxyConn.ID = "test-conn-id"
@@ -242,10 +247,11 @@ func assertRejected(t *testing.T, session *testSession, err error) {
 // connAuditLine is an audit line of a test session: fields plus the connection fields of every line.
 func connAuditLine(message string, fields map[string]any) auditLine {
 	line := auditLine{message: message, fields: map[string]any{
-		"conn_id":  "test-conn-id",
-		"user":     map[string]any{"id": "", "username": "", "groups": []any{}},
-		"device":   map[string]any{"id": ""},
-		"resource": map[string]any{"id": "resource-1", "type": "", "address": "postgres.acme.int"},
+		"conn_id":           "test-conn-id",
+		"requested_address": map[string]any{"host": "postgres.internal", "port": int64(5432)},
+		"user":              map[string]any{"id": "", "username": "", "groups": []any{}},
+		"device":            map[string]any{"id": ""},
+		"resource":          map[string]any{"id": "resource-1", "type": "", "address": "postgres.acme.int"},
 	}}
 	maps.Copy(line.fields, fields)
 

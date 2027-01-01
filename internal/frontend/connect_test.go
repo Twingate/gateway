@@ -114,6 +114,7 @@ func TestConnectValidator_ParseConnect(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, "Example.com", connectInfo.RequestedHost)
+		assert.Equal(t, 443, connectInfo.RequestedPort)
 		assert.Equal(t, "Example.com", connectInfo.UpstreamHost)
 		assert.Equal(t, *connectInfo.Claims, gatClaims)
 		assert.Equal(t, "conn-id", connectInfo.ConnID)
@@ -137,6 +138,7 @@ func TestConnectValidator_ParseConnect(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, "app.internal", connectInfo.RequestedHost)
+		assert.Equal(t, 443, connectInfo.RequestedPort)
 		assert.Equal(t, "example.com", connectInfo.UpstreamHost)
 		assert.Equal(t, "conn-id", connectInfo.ConnID)
 	})
@@ -382,6 +384,52 @@ func TestHTTPError_Error(t *testing.T) {
 	}
 }
 
+func TestParseTarget(t *testing.T) {
+	tests := []struct {
+		name        string
+		target      string
+		wantHost    string
+		wantPort    int
+		wantMessage string
+	}{
+		{
+			name:     "host and port",
+			target:   "example.com:443",
+			wantHost: "example.com",
+			wantPort: 443,
+		},
+		{
+			name:        "no port",
+			target:      "example.com",
+			wantMessage: "failed to parse CONNECT target: ",
+		},
+		{
+			name:        "non-numeric port",
+			target:      "example.com:abc",
+			wantMessage: "failed to parse CONNECT target port: ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host, port, httpErr := parseTarget(tt.target)
+
+			assert.Equal(t, tt.wantHost, host)
+			assert.Equal(t, tt.wantPort, port)
+
+			if tt.wantMessage != "" {
+				require.NotNil(t, httpErr)
+				assert.Equal(t, http.StatusBadRequest, httpErr.Code)
+				assert.Contains(t, httpErr.Message, tt.wantMessage)
+
+				return
+			}
+
+			assert.Nil(t, httpErr)
+		})
+	}
+}
+
 func TestResolveUpstream(t *testing.T) {
 	metadata := token.GatewayMetadata{
 		Downstream: token.Downstream{Port: 443},
@@ -389,35 +437,36 @@ func TestResolveUpstream(t *testing.T) {
 	}
 
 	tests := []struct {
-		name              string
-		address           string
-		resource          token.Resource
-		wantRequestedHost string
-		wantUpstreamHost  string
-		wantCode          int
-		wantMessage       string
+		name             string
+		host             string
+		port             int
+		resource         token.Resource
+		wantUpstreamHost string
+		wantCode         int
+		wantMessage      string
 	}{
 		{
-			name:              "host matches the resource address",
-			address:           "example.com:443",
-			resource:          token.Resource{Address: "example.com", GatewayMetadata: metadata},
-			wantRequestedHost: "example.com",
-			wantUpstreamHost:  "example.com",
+			name:             "host matches the resource address",
+			host:             "example.com",
+			port:             443,
+			resource:         token.Resource{Address: "example.com", GatewayMetadata: metadata},
+			wantUpstreamHost: "example.com",
 		},
 		{
-			name:    "alias maps to upstream resource address",
-			address: "second.internal:443",
+			name: "alias maps to upstream resource address",
+			host: "second.internal",
+			port: 443,
 			resource: token.Resource{
 				Address:         "10.0.0.5",
 				Aliases:         []string{"first.internal", "second.internal"},
 				GatewayMetadata: metadata,
 			},
-			wantRequestedHost: "second.internal",
-			wantUpstreamHost:  "10.0.0.5",
+			wantUpstreamHost: "10.0.0.5",
 		},
 		{
-			name:    "host matches neither address nor alias",
-			address: "other.com:443",
+			name: "host matches neither address nor alias",
+			host: "other.com",
+			port: 443,
 			resource: token.Resource{
 				Address:         "example.com",
 				Aliases:         []string{"app.internal"},
@@ -427,8 +476,9 @@ func TestResolveUpstream(t *testing.T) {
 			wantMessage: "CONNECT host other.com does not match resource address example.com or aliases [app.internal]",
 		},
 		{
-			name:    "rejects wildcard upstream resource address",
-			address: "app.internal:443",
+			name: "rejects wildcard upstream resource address",
+			host: "app.internal",
+			port: 443,
 			resource: token.Resource{
 				Address:         "*.example.com",
 				Aliases:         []string{"app.internal"},
@@ -439,28 +489,16 @@ func TestResolveUpstream(t *testing.T) {
 		},
 		{
 			name:        "wildcard address as literal host rejected",
-			address:     "*.example.com:443",
+			host:        "*.example.com",
+			port:        443,
 			resource:    token.Resource{Address: "*.example.com", GatewayMetadata: metadata},
 			wantCode:    http.StatusBadRequest,
 			wantMessage: "CONNECT host resolves to an invalid host: *.example.com",
 		},
 		{
-			name:        "malformed CONNECT target (no port)",
-			address:     "example.com",
-			resource:    token.Resource{Address: "example.com", GatewayMetadata: metadata},
-			wantCode:    http.StatusBadRequest,
-			wantMessage: "failed to parse CONNECT target",
-		},
-		{
-			name:        "non-numeric port",
-			address:     "example.com:abc",
-			resource:    token.Resource{Address: "example.com", GatewayMetadata: metadata},
-			wantCode:    http.StatusBadRequest,
-			wantMessage: "failed to parse CONNECT target port",
-		},
-		{
 			name:        "port mismatch with downstream port",
-			address:     "example.com:8443",
+			host:        "example.com",
+			port:        8443,
 			resource:    token.Resource{Address: "example.com", GatewayMetadata: metadata},
 			wantCode:    http.StatusBadRequest,
 			wantMessage: "CONNECT port 8443 does not match token downstream port 443",
@@ -469,20 +507,18 @@ func TestResolveUpstream(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			requestedHost, upstreamHost, httpErr := resolveUpstream(tt.address, tt.resource)
+			upstreamHost, httpErr := resolveUpstream(tt.host, tt.port, tt.resource)
 
 			if tt.wantCode != 0 {
 				require.NotNil(t, httpErr)
 				assert.Equal(t, tt.wantCode, httpErr.Code)
 				assert.Contains(t, httpErr.Message, tt.wantMessage)
-				assert.Empty(t, requestedHost)
 				assert.Empty(t, upstreamHost)
 
 				return
 			}
 
 			require.Nil(t, httpErr)
-			assert.Equal(t, tt.wantRequestedHost, requestedHost)
 			assert.Equal(t, tt.wantUpstreamHost, upstreamHost)
 		})
 	}
