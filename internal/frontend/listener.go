@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"sync"
 
@@ -174,7 +173,7 @@ func (l *Listener) Serve(ctx context.Context, listener net.Listener) error {
 			proxyConn := l.proxyConnFactory(conn, l.tlsConfig, l.connectValidator, connLogger)
 
 			if err := proxyConn.Authenticate(); err != nil {
-				if !errors.Is(err, io.EOF) {
+				if !errors.Is(err, errHealthCheck) {
 					proxyConn.GetLogger().System.Error("Failed to authenticate connection", zap.Error(err))
 				}
 

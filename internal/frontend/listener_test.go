@@ -55,6 +55,7 @@ type mockProxyConn struct {
 	isClosed atomic.Bool
 
 	isHealthz bool
+	authErr   error
 }
 
 func (m *mockProxyConn) Close() error {
@@ -100,10 +101,10 @@ func (m *mockProxyConn) Authenticate() error {
 			return err
 		}
 
-		return io.EOF
+		return errHealthCheck
 	}
 
-	return nil
+	return m.authErr
 }
 
 func createMockListener(t *testing.T) (net.Listener, string) {
@@ -350,6 +351,41 @@ func TestListener_Serve_Healthz(t *testing.T) {
 
 	// Now wait for all listener checks to complete
 	waitGroup.Wait()
+}
+
+func TestListener_Serve_FailedAuthentication(t *testing.T) {
+	fixtures := createTestListenerWithChannels(t)
+
+	core, logs := observer.New(zap.ErrorLevel)
+	fixtures.listener.logger.System = zap.New(core)
+
+	fixtures.listener.proxyConnFactory = func(conn net.Conn, _ *tls.Config, _ Validator, logger logging.Logger) Conn {
+		return &mockProxyConn{
+			Conn:    conn,
+			Logger:  logger,
+			authErr: errValidation,
+		}
+	}
+
+	go func() {
+		_ = fixtures.listener.Serve(t.Context(), fixtures.tcpListener)
+	}()
+
+	conn, err := net.Dial("tcp", fixtures.addr)
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	// The listener closes the connection
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+	_, err = conn.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF)
+
+	require.Equal(t, 1, logs.Len())
+	assert.Equal(t, "Failed to authenticate connection", logs.All()[0].Message)
+	assert.Equal(t, errValidation.Error(), logs.All()[0].ContextMap()["error"])
+
+	_ = fixtures.tcpListener.Close()
 }
 
 func TestListener_UnsupportedResourceType(t *testing.T) {
