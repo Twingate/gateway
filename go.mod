@@ -8,10 +8,10 @@ require (
 	github.com/DeRuina/timberjack v1.4.11
 	github.com/MicahParks/jwkset v0.13.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
-	github.com/aws/aws-sdk-go-v2/config v1.34.3
-	github.com/aws/aws-sdk-go-v2/credentials v1.22.3
-	github.com/aws/aws-sdk-go-v2/feature/rds/auth v1.7.21
-	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3
+	github.com/aws/aws-sdk-go-v2/config v1.34.4
+	github.com/aws/aws-sdk-go-v2/credentials v1.22.4
+	github.com/aws/aws-sdk-go-v2/feature/rds/auth v1.7.22
+	github.com/aws/aws-sdk-go-v2/service/sts v1.57.4
 	github.com/dustin/go-humanize v1.1.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
@@ -47,7 +47,7 @@ require (
 require (
 	al.essio.dev/pkg/shellescape v1.6.1 // indirect
 	charm.land/fang/v2 v2.1.0 // indirect
-	charm.land/lipgloss/v2 v2.1.1 // indirect
+	charm.land/lipgloss/v2 v2.1.2 // indirect
 	charm.land/tone v0.2.0 // indirect
 	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.3.1 // indirect
@@ -57,17 +57,17 @@ require (
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/aws/aws-sdk-go v1.55.8 // indirect
-	github.com/aws/aws-sdk-go-v2 v1.51.2 // indirect
-	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.17 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.20 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.20 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.20 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.32 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.20 // indirect
-	github.com/aws/aws-sdk-go-v2/service/signin v1.16.3 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sso v1.41.3 // indirect
-	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.3 // indirect
-	github.com/aws/smithy-go v1.33.0 // indirect
+	github.com/aws/aws-sdk-go-v2 v1.51.3 // indirect
+	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.18 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.21 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.21 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.21 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.33 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.21 // indirect
+	github.com/aws/aws-sdk-go-v2/service/signin v1.16.4 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sso v1.41.4 // indirect
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.4 // indirect
+	github.com/aws/smithy-go v1.33.1 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/buger/jsonparser v1.8.0 // indirect
@@ -76,8 +76,8 @@ require (
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
-	github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94 // indirect
-	github.com/charmbracelet/x/ansi v0.12.2 // indirect
+	github.com/charmbracelet/ultraviolet v0.0.0-20261229025949-248a43a2084f // indirect
+	github.com/charmbracelet/x/ansi v0.12.3 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
