@@ -850,7 +850,7 @@
                     "certificateAuthorityArn": {
                       "type": "string",
                       "description": "ARN of the certificate authority that signs the certificates. The Gateway calls AWS Private CA in the region named in this ARN.",
-                      "pattern": "^arn:[^:]+:acm-pca:[^:]+:[0-9]*:certificate-authority/.+$"
+                      "pattern": "^arn:[\\w+=/,.@-]+:acm-pca:[\\w+=/,.@-]*:[0-9]*:[\\w+=,.@-]+(/[\\w+=,.@-]+)*$"
                     },
                     "templateArn": {
                       "type": "string",

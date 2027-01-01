@@ -123,6 +123,7 @@ func TestAWSPrivateIssuer_sign(t *testing.T) {
 			aws.ToInt64(in.Validity.Value) <= time.Now().Add(defaultTTL).Unix() &&
 			aws.ToString(in.TemplateArn) == "arn:aws:acm-pca:::template/EndEntityCertificate/V1" &&
 			aws.ToString(in.IdempotencyToken) != "" &&
+			in.ReturnValues == types.IssueCertificateReturnValueCertificate &&
 			len(in.Csr) > 0
 	})).Return(&acmpca.IssueCertificateOutput{CertificateArn: aws.String(testAWSCertificateARN)}, nil).Once()
 	client.On("GetCertificate", mock.Anything, &acmpca.GetCertificateInput{
@@ -491,4 +492,44 @@ func TestAWSPrivateIssuer_loadAWSConfig(t *testing.T) {
 			assert.Equal(t, tt.wantAssumedARN, fakeSTS.roleARN)
 		})
 	}
+}
+
+func TestAWSPrivateIssuer_sign_UsesCertificateReturnedByIssue(t *testing.T) {
+	ca := generateCA(t)
+	req := newCertificateRequest(generateKey(t), "app.acme.int", "test.acme.int", defaultTTL)
+
+	client := &mockACMPCAClient{}
+	issuer := newTestAWSPrivateIssuer(client)
+
+	client.On("IssueCertificate", mock.Anything, mock.Anything).Return(&acmpca.IssueCertificateOutput{
+		CertificateArn:   aws.String(testAWSCertificateARN),
+		Certificate:      aws.String(issuedFor(t, ca, req)),
+		CertificateChain: aws.String(caPEM(ca)),
+	}, nil)
+
+	leaf, caChain, err := issuer.sign(t.Context(), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"app.acme.int"}, leaf.DNSNames)
+	assert.Len(t, caChain, 1)
+	client.AssertNotCalled(t, "GetCertificate", mock.Anything, mock.Anything)
+}
+
+func TestAWSPrivateIssuer_run_HasOwnDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &mockACMPCAClient{}
+
+		issuer := newAWSPrivateIssuer(&config.TLSAWSPrivateCAIssuerConfig{CertificateAuthorityARN: testAWSCAARN})
+		issuer.client = client
+
+		client.On("DescribeCertificateAuthority", mock.Anything, mock.Anything).
+			Run(func(args mock.Arguments) {
+				<-args.Get(0).(context.Context).Done()
+			}).
+			Return(nil, context.DeadlineExceeded)
+
+		// The setup context has no deadline.
+		err := issuer.run(context.Background())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.ErrorContains(t, err, "failed to describe AWS Private CA certificate authority")
+	})
 }

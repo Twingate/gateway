@@ -32,6 +32,8 @@ const (
 	// The handshake's context is never canceled and the SDK's HTTP client has no response timeout,
 	// so a stalled IssueCertificate call needs its own deadline.
 	awsIssueCallTimeout = 10 * time.Second
+	// run's context is the process's setup context, which has no deadline.
+	awsRunTimeout = 30 * time.Second
 )
 
 var (
@@ -83,6 +85,9 @@ func newAWSPrivateIssuer(cfg *config.TLSAWSPrivateCAIssuerConfig) *awsPrivateIss
 // run creates the AWS Private CA client and checks the certificate authority can issue, so a wrong
 // ARN, missing permission or disabled authority fails at startup instead of on the first handshake.
 func (a *awsPrivateIssuer) run(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, awsRunTimeout)
+	defer cancel()
+
 	if a.client == nil {
 		awsConfig, err := a.loadAWSConfig(ctx)
 		if err != nil {
@@ -157,6 +162,9 @@ func (a *awsPrivateIssuer) sign(
 			Value: aws.Int64(time.Now().Add(req.ttl).Unix()),
 		},
 		IdempotencyToken: aws.String(uuid.NewString()),
+		// Saves a GetCertificate round trip where the region supports it, see
+		// https://docs.aws.amazon.com/privateca/latest/userguide/troubleshoot-certificate-mode-no-certificate.html
+		ReturnValues: types.IssueCertificateReturnValueCertificate,
 	}
 
 	if a.templateARN != "" {
@@ -171,25 +179,19 @@ func (a *awsPrivateIssuer) sign(
 		return nil, nil, fmt.Errorf("failed to issue certificate: %w", err)
 	}
 
-	getInput := &acmpca.GetCertificateInput{
-		CertificateAuthorityArn: aws.String(a.caARN),
-		CertificateArn:          issued.CertificateArn,
+	certificatePEM, chainPEM := aws.ToString(issued.Certificate), aws.ToString(issued.CertificateChain)
+
+	// Some regions do not return the certificate yet, so fall back to fetching it once issued.
+	if certificatePEM == "" {
+		fetched, err := a.waitForCertificate(ctx, issued.CertificateArn)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		certificatePEM, chainPEM = aws.ToString(fetched.Certificate), aws.ToString(fetched.CertificateChain)
 	}
 
-	waiter := acmpca.NewCertificateIssuedWaiter(a.client, func(o *acmpca.CertificateIssuedWaiterOptions) {
-		o.MinDelay = awsIssueMinDelay
-		o.MaxDelay = awsIssueMaxDelay
-		o.Retryable = retryWhileIssuing
-	})
-
-	fetched, err := waiter.WaitForOutput(ctx, getInput, awsIssueMaxWait)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed waiting for certificate to be issued: %w", err)
-	}
-
-	chain, err := parseCertificateChain(
-		[]string{aws.ToString(fetched.Certificate), aws.ToString(fetched.CertificateChain)},
-	)
+	chain, err := parseCertificateChain([]string{certificatePEM, chainPEM})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -200,6 +202,28 @@ func (a *awsPrivateIssuer) sign(
 	}
 
 	return leaf, chain[1:], nil
+}
+
+// waitForCertificate polls until AWS has issued the certificate, then returns it.
+func (a *awsPrivateIssuer) waitForCertificate(
+	ctx context.Context,
+	certificateARN *string,
+) (*acmpca.GetCertificateOutput, error) {
+	waiter := acmpca.NewCertificateIssuedWaiter(a.client, func(o *acmpca.CertificateIssuedWaiterOptions) {
+		o.MinDelay = awsIssueMinDelay
+		o.MaxDelay = awsIssueMaxDelay
+		o.Retryable = retryWhileIssuing
+	})
+
+	fetched, err := waiter.WaitForOutput(ctx, &acmpca.GetCertificateInput{
+		CertificateAuthorityArn: aws.String(a.caARN),
+		CertificateArn:          certificateARN,
+	}, awsIssueMaxWait)
+	if err != nil {
+		return nil, fmt.Errorf("failed waiting for certificate to be issued: %w", err)
+	}
+
+	return fetched, nil
 }
 
 // retryWhileIssuing retries only while AWS is still issuing the certificate. The SDK's default
